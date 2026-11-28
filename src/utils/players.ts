@@ -37,7 +37,7 @@ export const getTvShowPlayers = (
     { title: "Ryuflix 2", source: `https://embed.filmu.in/tv/${id}/${season}/${episode}${start ? `?${start.slice(1)}` : ""}`, recommended: true, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 3", source: `https://vidstuck.cc/embed/tv/${id}/${season}/${episode}?branding=Ryuflix&loading=2&back=true`, recommended: true, fast: true, resumable: true },
     { title: "Ryuflix 4", source: `https://embed.vidrift.net/embed/tv/${id}/${season}/${episode}`, ads: true },
-    { title: "Ryuflix 5", source: `https://vidbolt.xyz/tv/${id}`, fast: true, ads: true },
+    { title: "Ryuflix 5", source: `https://vidbolt.xyz/tv/${id}/${season}/${episode}`, fast: true, ads: true },
     { title: "Ryuflix 6", source: `https://filmku.stream/embed/series?tmdb=${id}&sea=${season}&epi=${episode}`, ads: true },
     { title: "Ryuflix 7", source: `https://www.nontongo.win/embed/tv/${id}/${season}/${episode}`, ads: true },
     { title: "Ryuflix 8", source: `https://vidcore.org/embed/tv/${id}/${season}/${episode}`, fast: true, ads: true },
