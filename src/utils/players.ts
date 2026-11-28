@@ -1,16 +1,24 @@
+
 import type { PlayersProps } from "@/types";
 
 /**
- * Movie/TV iframe providers. WatchPlayer applies the current resume point to
- * the final, selected iframe URL, so a remembered server cannot lose it.
+ * Movie/TV iframe providers. WatchPlayer applies the current resume point
+ * to the final selected iframe URL.
  */
-export const getMoviePlayers = (id: string | number, startAt?: number): PlayersProps[] => {
-  const start = Number.isFinite(startAt) && (startAt ?? 0) > 0 ? `&startAt=${Math.floor(startAt!)}` : "";
+export const getMoviePlayers = (
+  id: string | number,
+  startAt?: number,
+): PlayersProps[] => {
+  const start =
+    Number.isFinite(startAt) && (startAt ?? 0) > 0
+      ? `&startAt=${Math.floor(startAt!)}`
+      : "";
+
   return [
     { title: "Ryuflix 1", source: `https://www.vidy.st/movie/${id}?color=00FFFF&autoplay=true`, recommended: true, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 2", source: `https://embed.filmu.in/movie/${id}${start ? `?${start.slice(1)}` : ""}`, recommended: true, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 3", source: `https://embed.vidrift.net/embed/movie/${id}?brand=Ryuflix&brandColor=00d1b2`, recommended: true, fast: true, resumable: true },
-    { title: "RyuFlix 4", source: `https://vidbolt.xyz/movie/${id}`, ads: true },
+    { title: "RyuFlix 4", source: `https://vidbolt.xyz/movie/${id}?autoPlay=true`, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 5", source: `https://vidsrc.sh/embed/movie/${id}`, fast: true, ads: true },
     { title: "Ryuflix 6", source: `https://vidsrcme.ir/embed/movie/${id}`, ads: true },
     { title: "Ryuflix 7", source: `https://vidsrcme.ir/embed/movie/${id}`, fast: true, ads: true },
@@ -20,7 +28,6 @@ export const getMoviePlayers = (id: string | number, startAt?: number): PlayersP
     { title: "Ryuflix 11", source: `https://vidcore.org/embed/movie/${id}?autoplay=true`, ads: true },
     { title: "Ryuflix 12", source: `https://vidstuck.cc/embed/movie/${id}?branding=Ryuflix&loading=2&back=true`, ads: true },
     { title: "Ryuflix 13", source: `https://vidstuck.xyz/embed/movie/${id}?branding=Ryuflix`, recommended: true, fast: true, ads: true },
-    // Videasy's published docs use the .ws /embed route, not the old .to/movie path.
     { title: "Ryuflix 14", source: `https://www.2embed.cc/embed/movie/${id}`, ads: true, resumable: true },
   ];
 };
@@ -31,13 +38,17 @@ export const getTvShowPlayers = (
   episode: number,
   startAt?: number,
 ): PlayersProps[] => {
-  const start = Number.isFinite(startAt) && (startAt ?? 0) > 0 ? `&startAt=${Math.floor(startAt!)}` : "";
+  const start =
+    Number.isFinite(startAt) && (startAt ?? 0) > 0
+      ? `&startAt=${Math.floor(startAt!)}`
+      : "";
+
   return [
     { title: "Ryuflix 1", source: `https://www.vidy.st/tv/${id}/${season}/${episode}?color=00FFFF&nextEpisode=true&episodeSelector=true&autoplay=true`, recommended: true, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 2", source: `https://embed.filmu.in/tv/${id}/${season}/${episode}${start ? `?${start.slice(1)}` : ""}`, recommended: true, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 3", source: `https://vidstuck.cc/embed/tv/${id}/${season}/${episode}?branding=Ryuflix&loading=2&back=true`, recommended: true, fast: true, resumable: true },
     { title: "Ryuflix 4", source: `https://embed.vidrift.net/embed/tv/${id}/${season}/${episode}`, ads: true },
-    { title: "Ryuflix 5", source: `https://vidbolt.xyz/tv/${id}/${season}/${episode}`, fast: true, ads: true },
+    { title: "Ryuflix 5", source: `https://vidbolt.xyz/tv/${id}/${season}/${episode}?autoPlay=true`, fast: true, ads: true, resumable: true },
     { title: "Ryuflix 6", source: `https://filmku.stream/embed/series?tmdb=${id}&sea=${season}&epi=${episode}`, ads: true },
     { title: "Ryuflix 7", source: `https://www.nontongo.win/embed/tv/${id}/${season}/${episode}`, ads: true },
     { title: "Ryuflix 8", source: `https://vidcore.org/embed/tv/${id}/${season}/${episode}`, fast: true, ads: true },
