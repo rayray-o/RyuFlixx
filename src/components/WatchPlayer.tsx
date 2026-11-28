@@ -1,3 +1,4 @@
+
 "use client";
 
 import type { PlayersProps } from "@/types";
@@ -31,6 +32,7 @@ type ResumeProvider =
   | "vidy"
   | "vidly"
   | "vidrift"
+  | "vidbolt"
   | "vidsrc"
   | "videasy"
   | "vidcore"
@@ -61,6 +63,8 @@ function getResumeProvider(source: string): ResumeProvider {
     if (host === "embed.vidrift.net" || host === "embed.vidrift.in") {
       return "vidrift";
     }
+
+    if (host === "vidbolt.xyz") return "vidbolt";
 
     if ([
       "vidsrc.sh",
@@ -116,6 +120,7 @@ function buildResumableSource(source: string, position: number): string {
         url.searchParams.set("t", String(timestamp));
         break;
 
+      case "vidbolt":
       case "vidsrc":
       case "videasy":
       case "vidcore":
@@ -352,9 +357,6 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
     switchLockRef.current = true;
     setSwitching(true);
 
-    // flushProgress waits for a fresh provider event before it saves.
-    // If the provider does not report progress, the last known position
-    // remains the best available fallback.
     try {
       await flushProgress?.();
     } catch (error) {
