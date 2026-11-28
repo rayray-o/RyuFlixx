@@ -35,6 +35,7 @@ const PLAYER_ORIGINS = new Set([
   "https://embed.filmu.in",
   "https://embed.vidrift.net",
   "https://embed.vidrift.in",
+  "https://vidbolt.xyz",
   "https://vidsrc.sh",
   "https://vidsrc2.ru",
   "https://vidsrc.in",
@@ -156,6 +157,48 @@ function parseProviderMessage(
 ): UnifiedPlayerEventData | null {
   const root = parseJson(raw);
   if (!isRecord(root)) return null;
+
+  // VidBolt sends playback events directly to the parent page.
+  // Its timeupdate payload uses "time" and "duration", both in seconds.
+  if (origin === "https://vidbolt.xyz") {
+    const event = normalizeEvent(root.type ?? root.event);
+
+    if (!event) return null;
+
+    const current = numberFrom(
+      root.time,
+      root.currentTime,
+      root.current_time,
+      root.position,
+    );
+
+    const duration = numberFrom(
+      root.duration,
+      root.totalDuration,
+      root.total_duration,
+    ) ?? 0;
+
+    // Time updates are the reliable source of playback position.
+    // An ended event without a timestamp can use the reported duration.
+    const currentTime =
+      current ??
+      (event === "ended" && duration > 0 ? duration : undefined);
+
+    if (currentTime === undefined) return null;
+
+    const timing = normalizeTiming(currentTime, duration);
+
+    return {
+      event,
+      ...timing,
+      mediaId: root.tmdbId ?? root.tmdb_id ?? root.mediaId ?? root.id ?? 0,
+      mediaType: String(
+        root.mediaType ?? root.media_type ?? root.contentType ?? "",
+      ).toLowerCase() === "tv" ? "tv" : "movie",
+      season: numberFrom(root.season, root.seasonNumber),
+      episode: numberFrom(root.episode, root.episodeNumber),
+    };
+  }
 
   // Vidstuck documents timestamp as seconds and progress as percentage.
   if (origin === "https://vidstuck.cc" || origin === "https://vidstuck.xyz") {
@@ -571,8 +614,6 @@ export function usePlayerEvents(options: UsePlayerEventsOptions = {}) {
   const flushProgress = useCallback(async () => {
     const before = lastMessageAtRef.current;
 
-    // Give the active provider a short opportunity to deliver its latest
-    // position (particularly important immediately after a seek).
     await new Promise<void>((resolve) => {
       let settled = false;
 
@@ -629,8 +670,6 @@ export function usePlayerEvents(options: UsePlayerEventsOptions = {}) {
 
       if (!normalized) return;
 
-      // A provider event is the only reliable live position available to
-      // the parent page for a cross-origin iframe.
       eventDataRef.current = normalized;
       lastMessageAtRef.current = Date.now();
 
@@ -642,8 +681,6 @@ export function usePlayerEvents(options: UsePlayerEventsOptions = {}) {
 
       const callbacks = callbacksRef.current;
 
-      // Persist every valid provider update. This captures small movements
-      // as well as large seek jumps rather than waiting for a distance limit.
       if (normalized.event === "ended") {
         saveLocalProgress(normalized, true, true);
         callbacks.onEnded?.(normalized);
