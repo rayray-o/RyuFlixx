@@ -13,10 +13,6 @@ import {
 } from "@/utils/personalization/feedback-vector-engine";
 import type { RecommendationItem } from "@/utils/personalization/recommendation-engine";
 
-/* =========================================================
-   PUBLIC TYPES
-   ========================================================= */
-
 export type NarrativeHomepageRow = {
   id: string;
   title: string;
@@ -26,110 +22,22 @@ export type NarrativeHomepageRow = {
   family: "theme" | "discovery";
 };
 
-/* =========================================================
-   CONFIGURATION
-   ========================================================= */
-
-const TMDB_BASE_URL = "https://api.themoviedb.org/3";
-const REQUEST_TIMEOUT = 5500;
-
-const DETAIL_CACHE_TTL = 12 * 60 * 60 * 1000;
-const KEYWORD_CACHE_TTL = 7 * 24 * 60 * 60 * 1000;
-
-const MAX_POSITIVE_SEEDS = 18;
-const MAX_NEGATIVE_SEEDS = 7;
-const MAX_DETAIL_CACHE_ENTRIES = 420;
-
-const MIN_CLUSTER_SIZE = 2;
-const MIN_CLUSTER_SIMILARITY = 0.075;
-const MAX_CLUSTERS = 8;
-const MAX_ROWS = 6;
-
-const MAX_ITEMS_PER_ROW = 18;
-const MIN_ITEMS_PER_ROW = 4;
-
-const MAX_DISCOVERY_QUERIES = 12;
-const MAX_QUERIES_PER_CLUSTER = 2;
-const DETAIL_CONCURRENCY = 6;
-const DISCOVERY_CONCURRENCY = 4;
-
-const MAX_KEYWORDS_PER_DOCUMENT = 32;
-
-/*
- * Ordinary language preprocessing only.
- * This removes common synopsis filler so the system can
- * discover recurring terms without predefined taste categories.
- */
-const STOP_WORDS = new Set([
-  "a", "about", "above", "after", "again", "against", "all",
-  "also", "although", "always", "am", "an", "and", "any", "are",
-  "around", "as", "at", "away", "back", "be", "because", "been",
-  "before", "being", "below", "between", "both", "but", "by", "came",
-  "can", "come", "comes", "could", "did", "do", "does", "doing",
-  "down", "during", "each", "either", "else", "enough", "even",
-  "ever", "every", "everyone", "everything", "few", "for", "from",
-  "further", "get", "gets", "getting", "give", "given", "go", "goes",
-  "going", "gone", "got", "had", "has", "have", "having", "he",
-  "her", "here", "hers", "herself", "him", "himself", "his", "how",
-  "however", "i", "if", "in", "into", "is", "it", "its", "itself",
-  "just", "less", "many", "may", "me", "might", "more", "most",
-  "much", "must", "my", "myself", "near", "never", "no", "nor",
-  "not", "now", "of", "off", "on", "once", "one", "only", "or",
-  "other", "others", "our", "ours", "ourselves", "out", "over",
-  "own", "perhaps", "rather", "really", "same", "she", "should",
-  "since", "so", "some", "someone", "something", "soon", "still",
-  "such", "than", "that", "the", "their", "theirs", "them",
-  "themselves", "then", "there", "these", "they", "this", "those",
-  "through", "throughout", "to", "too", "toward", "under", "until",
-  "up", "upon", "us", "very", "was", "we", "were", "what",
-  "whatever", "when", "where", "whether", "which", "while", "who",
-  "whom", "whose", "why", "will", "with", "within", "without",
-  "would", "you", "your", "yours", "yourself", "yourselves",
-  "someone", "something", "anyone", "anything", "everyone",
-  "everything", "one", "two", "three", "first", "second",
-  "new", "young", "old", "man", "men", "woman", "women",
-  "person", "people", "family", "life", "lives", "world",
-  "year", "years", "day", "days", "time", "times", "way", "ways",
-  "story", "stories", "film", "movie", "series", "show", "character",
-  "characters", "find", "finds", "found", "make", "makes", "made",
-  "take", "takes", "taken", "place", "based", "follows", "follow",
-  "begins", "begin", "begun", "becomes", "become", "becoming",
-  "tries", "try", "trying", "decides", "decide", "eventually",
-  "embarks", "journey", "set", "sets", "group", "town", "city",
-  "small", "large",
-]);
-
-type RawTermMap = Map<string, number>;
-type SparseVector = Map<string, number>;
-
-type NarrativeDocument = {
+type Document = {
   item: RecommendationItem;
+  vector: Map<string, number>;
   weight: number;
-  timestamp: string;
   keywords: string[];
-  rawTerms: RawTermMap;
 };
 
-type PositiveSeed = {
-  vector: FeedbackVector;
-  weight: number;
-};
-
-type NarrativeCluster = {
-  id: string;
-  documents: NarrativeDocument[];
-  vector: SparseVector;
+type Cluster = {
+  documents: Document[];
+  vector: Map<string, number>;
   strength: number;
-  keywordCounts: Map<string, {
-    name: string;
-    count: number;
-    weight: number;
-  }>;
 };
 
-type CandidateRecord = {
+type Candidate = {
   item: RecommendationItem;
-  clusterSources: Set<string>;
+  sourceClusters: Set<number>;
 };
 
 type ScoredCandidate = {
@@ -137,37 +45,145 @@ type ScoredCandidate = {
   score: number;
 };
 
-type DiscoveryRequest = {
-  keyword: string;
-  clusterIds: string[];
-};
+const API = "https://api.themoviedb.org/3";
+const TIMEOUT = 6000;
 
-type CacheEntry<T> = {
-  expiresAt: number;
-  value: T;
-};
+const MAX_SEEDS = 24;
+const MAX_NEGATIVE_SEEDS = 10;
+const MAX_CLUSTERS = 8;
+const MAX_ROWS = 6;
+const MAX_ITEMS_PER_ROW = 16;
+const MIN_ITEMS_PER_ROW = 4;
+const MIN_CLUSTER_SIZE = 2;
 
-type KeywordTerm = {
-  key: string;
-  display: string;
-  kind: "tag" | "trigram" | "bigram";
-  score: number;
-  documentFrequency: number;
-};
+const DETAIL_CONCURRENCY = 5;
+const DISCOVERY_CONCURRENCY = 4;
 
-/* =========================================================
-   GENERAL HELPERS
-   ========================================================= */
+const detailCache = new Map<
+  string,
+  { expires: number; document: Document }
+>();
+
+const keywordCache = new Map<
+  string,
+  { expires: number; id: number | null }
+>();
+
+const STOP_WORDS = new Set([
+  "about", "above", "after", "again", "against", "all",
+  "also", "although", "always", "among", "an", "and",
+  "another", "any", "are", "around", "as", "at", "away",
+  "back", "be", "because", "been", "before", "being",
+  "below", "between", "both", "but", "by", "can", "could",
+  "did", "do", "does", "during", "each", "either", "else",
+  "even", "ever", "every", "few", "for", "from", "further",
+  "get", "gets", "getting", "give", "given", "go", "goes",
+  "going", "had", "has", "have", "having", "he", "her",
+  "here", "hers", "him", "himself", "his", "how", "however",
+  "i", "if", "in", "into", "is", "it", "its", "itself",
+  "just", "less", "many", "may", "me", "might", "more",
+  "most", "much", "must", "my", "near", "never", "no",
+  "nor", "not", "now", "of", "off", "on", "once", "one",
+  "only", "or", "other", "others", "our", "out", "over",
+  "own", "perhaps", "rather", "really", "same", "she",
+  "should", "since", "so", "some", "someone", "something",
+  "soon", "still", "such", "than", "that", "the", "their",
+  "them", "then", "there", "these", "they", "this", "those",
+  "through", "throughout", "to", "too", "toward", "under",
+  "until", "up", "upon", "us", "very", "was", "we", "were",
+  "what", "whatever", "when", "where", "whether", "which",
+  "while", "who", "whom", "whose", "why", "will", "with",
+  "within", "without", "would", "you", "your", "yours",
+  "yourself", "young", "old", "man", "men", "woman",
+  "women", "person", "people", "family", "life", "lives",
+  "world", "year", "years", "day", "days", "time", "times",
+  "way", "ways", "story", "stories", "film", "movie",
+  "series", "show", "character", "characters", "find",
+  "finds", "found", "make", "makes", "made", "take",
+  "takes", "taken", "place", "begins", "begin", "becomes",
+  "become", "becoming", "tries", "try", "trying", "eventually",
+  "embarks", "journey", "set", "sets", "group", "town",
+  "city", "small", "large", "new", "first", "second",
+]);
+
+/*
+ * These are metadata-quality filters, not shelf names.
+ * The engine is not allowed to turn production information
+ * into a supposed narrative interest.
+ */
+const STRUCTURAL_METADATA = [
+  /\bbased on\b/i,
+  /\bnovel\b/i,
+  /\bbook\b/i,
+  /\bcomic book\b/i,
+  /\bmanga\b/i,
+  /\bvideo game\b/i,
+  /\bremake\b/i,
+  /\bsequel\b/i,
+  /\bprequel\b/i,
+  /\badaptation\b/i,
+  /\bfilm industry\b/i,
+  /\btelevision industry\b/i,
+  /\bfilmed in\b/i,
+  /\bset in\b/i,
+  /\bproduction\b/i,
+  /\bmovie business\b/i,
+  /\baward winning\b/i,
+];
+
+const LOCATION_TERMS = new Set([
+  "africa", "america", "asia", "europe", "oceania",
+  "antarctica", "south korea", "north korea",
+  "united states", "united kingdom", "hong kong",
+  "new york", "los angeles", "san francisco",
+  "tokyo", "seoul", "london", "paris", "rome",
+  "india", "kuwait", "china", "japan", "france",
+  "germany", "italy", "spain", "canada", "australia",
+  "mexico", "brazil", "russia", "iran", "iraq",
+  "turkey", "egypt", "thailand", "indonesia",
+  "philippines", "vietnam", "taiwan", "singapore",
+]);
 
 function clamp(
   value: number,
-  minimum: number,
-  maximum: number,
+  min: number,
+  max: number,
 ): number {
-  return Math.min(maximum, Math.max(minimum, value));
+  return Math.min(max, Math.max(min, value));
 }
 
-function asRecord(
+function normalize(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+function keyOf(item: RecommendationItem): string {
+  return `${item.mediaType}:${item.id}`;
+}
+
+function titleOf(item: RecommendationItem): string {
+  return item.title?.trim() ||
+    item.name?.trim() ||
+    `Title ${item.id}`;
+}
+
+function titleCase(value: string): string {
+  return value
+    .split(" ")
+    .filter(Boolean)
+    .map((word) =>
+      word.length <= 3
+        ? word.toUpperCase()
+        : word[0].toUpperCase() + word.slice(1),
+    )
+    .join(" ");
+}
+
+function validRecord(
   value: unknown,
 ): Record<string, unknown> | null {
   if (
@@ -181,73 +197,44 @@ function asRecord(
   return value as Record<string, unknown>;
 }
 
-function asString(value: unknown): string {
+function stringValue(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function asNumber(value: unknown): number {
+function numberValue(value: unknown): number {
   return typeof value === "number" &&
     Number.isFinite(value)
     ? value
     : 0;
 }
 
-function normalize(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
-}
+async function mapConcurrent<T, R>(
+  values: T[],
+  concurrency: number,
+  mapper: (value: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(values.length);
+  let next = 0;
 
-function slug(value: string): string {
-  return normalize(value).replace(/\s+/g, "-").slice(0, 72);
-}
+  await Promise.all(
+    Array.from(
+      { length: Math.min(concurrency, values.length) },
+      async () => {
+        while (true) {
+          const index = next++;
+          if (index >= values.length) return;
 
-function mediaKey(
-  item: Pick<RecommendationItem, "mediaType" | "id">,
-): string {
-  return `${item.mediaType}:${item.id}`;
-}
-
-function titleOf(item: RecommendationItem): string {
-  return item.title?.trim() ||
-    item.name?.trim() ||
-    `Title ${item.id}`;
-}
-
-function validTime(timestamp: string): number {
-  const value = new Date(timestamp).getTime();
-  return Number.isFinite(value) ? value : 0;
-}
-
-function timestampAgeDays(timestamp: string): number {
-  const value = validTime(timestamp);
-  if (!value) return 180;
-
-  return Math.max(
-    0,
-    (Date.now() - value) / 86_400_000,
+          results[index] = await mapper(
+            values[index],
+            index,
+          );
+        }
+      },
+    ),
   );
+
+  return results;
 }
-
-function titleCase(value: string): string {
-  return value
-    .split(" ")
-    .filter(Boolean)
-    .map((word) => {
-      if (/^[A-Z0-9]{2,5}$/.test(word)) return word;
-
-      return word.charAt(0).toUpperCase() + word.slice(1);
-    })
-    .join(" ");
-}
-
-/* =========================================================
-   TMDB REQUEST LAYER
-   ========================================================= */
 
 async function tmdb<T>(
   path: string,
@@ -260,17 +247,18 @@ async function tmdb<T>(
     return null;
   }
 
-  const query = new URLSearchParams(params).toString();
   const controller = new AbortController();
 
-  const timeout = window.setTimeout(
+  const timer = window.setTimeout(
     () => controller.abort(),
-    REQUEST_TIMEOUT,
+    TIMEOUT,
   );
 
   try {
+    const query = new URLSearchParams(params);
+
     const response = await fetch(
-      `${TMDB_BASE_URL}${path}${query ? `?${query}` : ""}`,
+      `${API}${path}?${query.toString()}`,
       {
         method: "GET",
         cache: "force-cache",
@@ -289,170 +277,100 @@ async function tmdb<T>(
   } catch {
     return null;
   } finally {
-    window.clearTimeout(timeout);
+    window.clearTimeout(timer);
   }
-}
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  const workerCount = Math.min(
-    Math.max(1, concurrency),
-    items.length,
-  );
-
-  const workers = Array.from(
-    { length: workerCount },
-    async () => {
-      while (true) {
-        const index = nextIndex++;
-
-        if (index >= items.length) return;
-
-        results[index] = await mapper(
-          items[index],
-          index,
-        );
-      }
-    },
-  );
-
-  await Promise.all(workers);
-  return results;
 }
 
 /* =========================================================
-   UNSUPERVISED TEXT FEATURE EXTRACTION
+   TEXT UNDERSTANDING
    ========================================================= */
 
-function addTerm(
-  target: RawTermMap,
-  key: string,
-  amount: number,
-): void {
-  if (!key || key.length < 3) return;
-
-  target.set(
-    key,
-    (target.get(key) ?? 0) + amount,
-  );
+function tokenize(text: string): string[] {
+  return normalize(text)
+    .split(" ")
+    .filter(
+      (word) =>
+        word.length >= 3 &&
+        !STOP_WORDS.has(word) &&
+        !/^\d+$/.test(word),
+    );
 }
 
-function extractRawTerms(
+function extractTextTerms(
   overview: string,
-  keywords: string[],
-): RawTermMap {
-  const terms: RawTermMap = new Map();
+): Map<string, number> {
+  const words = tokenize(overview);
+  const terms = new Map<string, number>();
 
-  const normalizedOverview = normalize(overview);
-  const words = normalizedOverview
-    .split(" ")
-    .filter(Boolean);
+  const add = (term: string, weight: number) => {
+    terms.set(term, (terms.get(term) ?? 0) + weight);
+  };
 
-  const contentWords = words.filter(
-    (word) =>
-      word.length >= 3 &&
-      !STOP_WORDS.has(word) &&
-      !/^\d+$/.test(word),
-  );
-
-  for (const word of contentWords) {
-    addTerm(terms, `word:${word}`, 0.42);
+  for (const word of words) {
+    add(`w:${word}`, 0.35);
   }
 
-  /* Adjacent phrases retain narrative context. */
-  for (let index = 0; index < words.length - 1; index++) {
-    const first = words[index];
-    const second = words[index + 1];
+  for (let i = 0; i < words.length - 1; i++) {
+    const first = words[i];
+    const second = words[i + 1];
 
     if (!first || !second) continue;
 
-    if (
-      first.length < 3 ||
-      second.length < 3 ||
-      STOP_WORDS.has(first) ||
-      STOP_WORDS.has(second)
-    ) {
-      continue;
-    }
-
-    addTerm(
-      terms,
-      `bigram:${first}_${second}`,
-      1.15,
-    );
+    add(`p:${first}_${second}`, 1.2);
   }
 
-  for (let index = 0; index < words.length - 2; index++) {
-    const first = words[index];
-    const second = words[index + 1];
-    const third = words[index + 2];
+  for (let i = 0; i < words.length - 2; i++) {
+    const first = words[i];
+    const second = words[i + 1];
+    const third = words[i + 2];
 
     if (!first || !second || !third) continue;
 
-    if (
-      [first, second, third].some(
-        (word) =>
-          word.length < 3 ||
-          STOP_WORDS.has(word),
-      )
-    ) {
-      continue;
-    }
-
-    addTerm(
-      terms,
-      `trigram:${first}_${second}_${third}`,
-      1.5,
-    );
-  }
-
-  /* TMDB's own tags are high-value metadata, not hand-written themes. */
-  for (const keyword of keywords) {
-    const phrase = normalize(keyword);
-    if (!phrase) continue;
-
-    const parts = phrase.split(" ").filter(Boolean);
-
-    if (
-      parts.length === 0 ||
-      parts.length > 5 ||
-      parts.every((part) => STOP_WORDS.has(part))
-    ) {
-      continue;
-    }
-
-    addTerm(
-      terms,
-      `tag:${phrase.replace(/ /g, "_")}`,
-      3.6,
-    );
-
-    if (parts.length === 2) {
-      addTerm(
-        terms,
-        `bigram:${parts.join("_")}`,
-        1.7,
-      );
-    } else if (parts.length === 3) {
-      addTerm(
-        terms,
-        `trigram:${parts.join("_")}`,
-        2.0,
-      );
-    }
+    add(`p:${first}_${second}_${third}`, 1.55);
   }
 
   return terms;
 }
 
-function extractKeywords(raw: unknown): string[] {
-  const root = asRecord(raw);
+function isBadMetadataPhrase(phrase: string): boolean {
+  const normalized = normalize(phrase);
+
+  if (!normalized) return true;
+
+  if (
+    STRUCTURAL_METADATA.some((pattern) =>
+      pattern.test(normalized),
+    )
+  ) {
+    return true;
+  }
+
+  if (LOCATION_TERMS.has(normalized)) {
+    return true;
+  }
+
+  const words = normalized.split(" ");
+
+  if (
+    words.some((word) =>
+      LOCATION_TERMS.has(word),
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    /\b(south|north|east|west)\s+(korea|africa|america|asia)\b/i
+      .test(normalized)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function extractTmdbKeywords(raw: unknown): string[] {
+  const root = validRecord(raw);
   if (!root) return [];
 
   const entries = Array.isArray(root.keywords)
@@ -465,8 +383,8 @@ function extractKeywords(raw: unknown): string[] {
   const result: string[] = [];
 
   for (const entry of entries) {
-    const name = asString(
-      asRecord(entry)?.name,
+    const name = stringValue(
+      validRecord(entry)?.name,
     ).trim();
 
     const key = normalize(name);
@@ -475,58 +393,35 @@ function extractKeywords(raw: unknown): string[] {
       !key ||
       key.length < 3 ||
       seen.has(key) ||
-      key.split(" ").every((part) => STOP_WORDS.has(part))
+      isBadMetadataPhrase(key)
     ) {
       continue;
     }
 
     seen.add(key);
     result.push(name);
-
-    if (result.length >= MAX_KEYWORDS_PER_DOCUMENT) {
-      break;
-    }
   }
 
   return result;
 }
 
-function buildDocument(
-  item: RecommendationItem,
-  keywords: string[],
-  weight: number,
-  timestamp: string,
-): NarrativeDocument {
-  return {
-    item,
-    weight,
-    timestamp,
-    keywords,
-    rawTerms: extractRawTerms(
-      item.overview ?? "",
-      keywords,
-    ),
-  };
-}
-
 /* =========================================================
-   FEEDBACK INTERPRETATION
+   FEEDBACK AND SEED SELECTION
    ========================================================= */
 
-function positiveSeedWeight(
-  vector: FeedbackVector,
-): number {
-  const ageDays = timestampAgeDays(vector.timestamp);
-
-  const recency = Math.pow(
-    0.5,
-    ageDays / 180,
+function seedWeight(vector: FeedbackVector): number {
+  const age = Math.max(
+    0,
+    (Date.now() - new Date(vector.timestamp).getTime()) /
+      86_400_000,
   );
 
+  const recency = Number.isFinite(age)
+    ? Math.pow(0.5, age / 180)
+    : 0.35;
+
   const explicitLike =
-    vector.explicitFeedback === "like"
-      ? 0.75
-      : 0;
+    vector.explicitFeedback === "like" ? 0.8 : 0;
 
   const watchlistOnly =
     vector.watchlisted &&
@@ -537,234 +432,133 @@ function positiveSeedWeight(
   return clamp(
     (
       vector.positive * 0.9 +
-      vector.weight * 0.32 +
+      vector.weight * 0.3 +
       explicitLike
     ) *
-      (0.72 + recency * 0.28) *
-      (watchlistOnly ? 0.48 : 1),
-    0.12,
+      (0.7 + recency * 0.3) *
+      (watchlistOnly ? 0.5 : 1),
+    0.1,
     3,
   );
 }
 
-function selectPositiveSeeds(
+function getPositiveSeeds(
   vectors: FeedbackVector[],
-): PositiveSeed[] {
+): Array<{ vector: FeedbackVector; weight: number }> {
   return vectors
-    .filter((vector) => {
-      if (vector.confidence < 0.12) return false;
-
-      if (vector.positive <= vector.negative + 0.025) {
-        return false;
-      }
-
-      if (
-        vector.explicitFeedback === "dislike" ||
-        vector.explicitFeedback === "not_interested"
-      ) {
-        return false;
-      }
-
-      return (
-        vector.label >= 0.56 ||
-        vector.explicitFeedback === "like"
-      );
-    })
-    .map((vector) => ({
-      vector,
-      weight: positiveSeedWeight(vector),
-    }))
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, MAX_POSITIVE_SEEDS);
-}
-
-function selectNegativeSeeds(
-  vectors: FeedbackVector[],
-): PositiveSeed[] {
-  return vectors
-    .filter(
-      (vector) =>
-        vector.explicitFeedback === "dislike" &&
-        vector.confidence >= 0.2,
+    .filter((vector) =>
+      vector.confidence >= 0.12 &&
+      vector.positive > vector.negative + 0.025 &&
+      vector.label >= 0.56 &&
+      vector.explicitFeedback !== "dislike" &&
+      vector.explicitFeedback !== "not_interested",
     )
     .map((vector) => ({
       vector,
-      weight: clamp(
-        vector.weight + vector.negative,
-        0.2,
-        3,
-      ),
+      weight: seedWeight(vector),
     }))
     .sort((a, b) => b.weight - a.weight)
+    .slice(0, MAX_SEEDS);
+}
+
+function getNegativeSeeds(
+  vectors: FeedbackVector[],
+): Array<{ vector: FeedbackVector; weight: number }> {
+  return vectors
+    .filter((vector) =>
+      vector.confidence >= 0.2 &&
+      (
+        vector.explicitFeedback === "dislike" ||
+        vector.explicitFeedback === "not_interested"
+      ),
+    )
+    .map((vector) => ({
+      vector,
+      weight: clamp(vector.weight + vector.negative, 0.2, 3),
+    }))
     .slice(0, MAX_NEGATIVE_SEEDS);
 }
 
 /* =========================================================
-   DETAIL ENRICHMENT AND CACHING
+   DETAIL ENRICHMENT
    ========================================================= */
 
-const detailCache = new Map<
-  string,
-  CacheEntry<NarrativeDocument>
->();
-
-const detailInFlight = new Map<
-  string,
-  Promise<NarrativeDocument | null>
->();
-
-function pruneDetailCache(): void {
-  const now = Date.now();
-
-  for (const [key, entry] of detailCache) {
-    if (entry.expiresAt <= now) {
-      detailCache.delete(key);
-    }
-  }
-
-  while (detailCache.size > MAX_DETAIL_CACHE_ENTRIES) {
-    const oldest = detailCache.keys().next().value;
-
-    if (!oldest) break;
-
-    detailCache.delete(oldest);
-  }
-}
-
-async function fetchNarrativeDetail(
-  seed: PositiveSeed,
-): Promise<NarrativeDocument | null> {
-  const vector = seed.vector;
+async function fetchSeedDocument(
+  seed: { vector: FeedbackVector; weight: number },
+): Promise<Document | null> {
+  const { vector, weight } = seed;
   const key = `${vector.mediaType}:${vector.id}`;
-
-  pruneDetailCache();
 
   const cached = detailCache.get(key);
 
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expires > Date.now()) {
     return {
-      ...cached.value,
-      weight: seed.weight,
-      timestamp: vector.timestamp,
+      ...cached.document,
+      weight,
     };
   }
 
-  const existing = detailInFlight.get(key);
+  const raw = await tmdb<Record<string, unknown>>(
+    `/${vector.mediaType}/${vector.id}`,
+    {
+      language: "en-US",
+      append_to_response: "keywords",
+    },
+  );
 
-  if (existing) {
-    const document = await existing;
+  if (!raw) return null;
 
-    return document
-      ? {
-          ...document,
-          weight: seed.weight,
-          timestamp: vector.timestamp,
-        }
-      : null;
-  }
+  const keywords = extractTmdbKeywords(raw.keywords);
+  const overview = stringValue(raw.overview);
 
-  const request = (async () => {
-    const raw = await tmdb<Record<string, unknown>>(
-      `/${vector.mediaType}/${vector.id}`,
-      {
-        append_to_response: "keywords",
-        language: "en-US",
-      },
-    );
+  const item: RecommendationItem = {
+    id: vector.id,
+    mediaType: vector.mediaType,
+    title: stringValue(raw.title) || undefined,
+    name: stringValue(raw.name) || undefined,
+    overview: overview || undefined,
+    poster_path: stringValue(raw.poster_path) || null,
+    backdrop_path: stringValue(raw.backdrop_path) || null,
+    vote_average: numberValue(raw.vote_average),
+    vote_count: numberValue(raw.vote_count),
+    popularity: numberValue(raw.popularity),
+    release_date: stringValue(raw.release_date) || undefined,
+    first_air_date: stringValue(raw.first_air_date) || undefined,
+    original_language:
+      stringValue(raw.original_language) || undefined,
+    genre_ids: Array.isArray(raw.genres)
+      ? raw.genres
+          .map((genre) => numberValue(validRecord(genre)?.id))
+          .filter((id) => id > 0)
+      : [],
+  };
 
-    if (!raw) return null;
+  const document: Document = {
+    item,
+    vector: extractTextTerms(overview),
+    weight,
+    keywords,
+  };
 
-    const keywords = extractKeywords(raw.keywords);
-    const overview = asString(raw.overview);
+  detailCache.set(key, {
+    expires: Date.now() + 12 * 60 * 60 * 1000,
+    document,
+  });
 
-    const item: RecommendationItem = {
-      id: vector.id,
-      mediaType: vector.mediaType,
-
-      title:
-        asString(raw.title) || undefined,
-
-      name:
-        asString(raw.name) || undefined,
-
-      overview: overview || undefined,
-
-      poster_path:
-        asString(raw.poster_path) || null,
-
-      backdrop_path:
-        asString(raw.backdrop_path) || null,
-
-      vote_average: asNumber(raw.vote_average),
-      vote_count: asNumber(raw.vote_count),
-      popularity: asNumber(raw.popularity),
-
-      release_date:
-        asString(raw.release_date) || undefined,
-
-      first_air_date:
-        asString(raw.first_air_date) || undefined,
-
-      original_language:
-        asString(raw.original_language) || undefined,
-
-      genre_ids: Array.isArray(raw.genres)
-        ? raw.genres
-            .map((entry) =>
-              asNumber(asRecord(entry)?.id),
-            )
-            .filter((id) => id > 0)
-        : [],
-    };
-
-    const document = buildDocument(
-      item,
-      keywords,
-      seed.weight,
-      vector.timestamp,
-    );
-
-    detailCache.set(key, {
-      expiresAt: Date.now() + DETAIL_CACHE_TTL,
-      value: document,
-    });
-
-    pruneDetailCache();
-
-    return document;
-  })();
-
-  detailInFlight.set(key, request);
-
-  try {
-    const document = await request;
-
-    return document
-      ? {
-          ...document,
-          weight: seed.weight,
-          timestamp: vector.timestamp,
-        }
-      : null;
-  } finally {
-    if (detailInFlight.get(key) === request) {
-      detailInFlight.delete(key);
-    }
-  }
+  return document;
 }
 
 /* =========================================================
-   TF-IDF VECTORIZATION
+   TF-IDF AND SIMILARITY
    ========================================================= */
 
-function buildInverseDocumentFrequency(
-  documents: Array<{ rawTerms: RawTermMap }>,
+function buildIdf(
+  documents: Array<{ vector: Map<string, number> }>,
 ): Map<string, number> {
   const frequency = new Map<string, number>();
-  const documentCount = documents.length;
 
   for (const document of documents) {
-    for (const term of document.rawTerms.keys()) {
+    for (const term of document.vector.keys()) {
       frequency.set(
         term,
         (frequency.get(term) ?? 0) + 1,
@@ -778,7 +572,7 @@ function buildInverseDocumentFrequency(
     result.set(
       term,
       1 + Math.log(
-        (documentCount + 1) / (count + 1),
+        (documents.length + 1) / (count + 1),
       ),
     );
   }
@@ -786,49 +580,29 @@ function buildInverseDocumentFrequency(
   return result;
 }
 
-function buildVector(
-  rawTerms: RawTermMap,
+function vectorize(
+  source: Map<string, number>,
   idf: Map<string, number>,
-): SparseVector {
-  const vector: SparseVector = new Map();
+): Map<string, number> {
+  const result = new Map<string, number>();
 
-  for (const [term, frequency] of rawTerms) {
-    const inverseFrequency = idf.get(term);
-    if (inverseFrequency === undefined) continue;
+  for (const [term, frequency] of source) {
+    const inverse = idf.get(term);
+    if (inverse === undefined) continue;
 
-    const termFrequency =
-      1 + Math.log(Math.max(1, frequency));
-
-    vector.set(
+    result.set(
       term,
-      termFrequency * inverseFrequency,
+      (1 + Math.log(Math.max(1, frequency))) * inverse,
     );
   }
 
-  return vector;
+  return result;
 }
 
-function addWeightedVector(
-  target: SparseVector,
-  source: SparseVector,
-  weight: number,
-): void {
-  for (const [term, value] of source) {
-    target.set(
-      term,
-      (target.get(term) ?? 0) + value * weight,
-    );
-  }
-}
-
-function cosineSimilarity(
-  left: SparseVector,
-  right: SparseVector,
+function cosine(
+  left: Map<string, number>,
+  right: Map<string, number>,
 ): number {
-  if (left.size === 0 || right.size === 0) {
-    return 0;
-  }
-
   let dot = 0;
   let leftMagnitude = 0;
   let rightMagnitude = 0;
@@ -854,226 +628,73 @@ function cosineSimilarity(
     : 0;
 }
 
-function makeDocumentVectors(
-  documents: NarrativeDocument[],
-  idf: Map<string, number>,
-): Map<string, SparseVector> {
-  return new Map(
-    documents.map((document) => [
-      mediaKey(document.item),
-      buildVector(document.rawTerms, idf),
-    ]),
-  );
+function addVector(
+  target: Map<string, number>,
+  source: Map<string, number>,
+  weight: number,
+): void {
+  for (const [term, value] of source) {
+    target.set(
+      term,
+      (target.get(term) ?? 0) + value * weight,
+    );
+  }
 }
 
 /* =========================================================
-   AUTOMATIC INTEREST CLUSTER DISCOVERY
+   AUTOMATIC INTEREST DISCOVERY
    ========================================================= */
 
-function averageLinkSimilarity(
-  left: NarrativeDocument[],
-  right: NarrativeDocument[],
-  vectors: Map<string, SparseVector>,
-): number {
-  let total = 0;
-  let comparisons = 0;
+function clusterDocuments(
+  documents: Document[],
+): Cluster[] {
+  if (documents.length < MIN_CLUSTER_SIZE) return [];
 
-  for (const first of left) {
-    const firstVector = vectors.get(
-      mediaKey(first.item),
-    );
-
-    if (!firstVector) continue;
-
-    for (const second of right) {
-      const secondVector = vectors.get(
-        mediaKey(second.item),
-      );
-
-      if (!secondVector) continue;
-
-      total += cosineSimilarity(
-        firstVector,
-        secondVector,
-      );
-
-      comparisons++;
-    }
-  }
-
-  return comparisons > 0
-    ? total / comparisons
-    : 0;
-}
-
-function stableClusterId(
-  documents: NarrativeDocument[],
-): string {
-  const source = documents
-    .map((document) => mediaKey(document.item))
-    .sort()
-    .join("|");
-
-  let hash = 2166136261;
-
-  for (let index = 0; index < source.length; index++) {
-    hash ^= source.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  return `discovered-${(hash >>> 0).toString(36)}`;
-}
-
-function buildCluster(
-  documents: NarrativeDocument[],
-  documentVectors: Map<string, SparseVector>,
-): NarrativeCluster {
-  const vector: SparseVector = new Map();
-
-  const keywordCounts = new Map<string, {
-    name: string;
-    count: number;
-    weight: number;
-  }>();
-
-  for (const document of documents) {
-    const documentVector = documentVectors.get(
-      mediaKey(document.item),
-    );
-
-    if (documentVector) {
-      addWeightedVector(
-        vector,
-        documentVector,
-        document.weight,
-      );
-    }
-
-    for (const keyword of document.keywords) {
-      const key = normalize(keyword);
-      if (!key) continue;
-
-      const existing = keywordCounts.get(key);
-
-      if (existing) {
-        existing.count += 1;
-        existing.weight += document.weight;
-      } else {
-        keywordCounts.set(key, {
-          name: keyword,
-          count: 1,
-          weight: document.weight,
-        });
-      }
-    }
-  }
-
-  let cohesionTotal = 0;
-  let cohesionPairs = 0;
-
-  for (let left = 0; left < documents.length; left++) {
-    const leftDocument = documents[left];
-    if (!leftDocument) continue;
-
-    const leftVector = documentVectors.get(
-      mediaKey(leftDocument.item),
-    );
-
-    if (!leftVector) continue;
-
-    for (
-      let right = left + 1;
-      right < documents.length;
-      right++
-    ) {
-      const rightDocument = documents[right];
-      if (!rightDocument) continue;
-
-      const rightVector = documentVectors.get(
-        mediaKey(rightDocument.item),
-      );
-
-      if (!rightVector) continue;
-
-      cohesionTotal += cosineSimilarity(
-        leftVector,
-        rightVector,
-      );
-
-      cohesionPairs++;
-    }
-  }
-
-  const cohesion = cohesionPairs > 0
-    ? cohesionTotal / cohesionPairs
-    : 0;
-
-  const totalWeight = documents.reduce(
-    (sum, document) => sum + document.weight,
-    0,
+  const idf = buildIdf(documents);
+  const vectors = new Map(
+    documents.map((document) => [
+      keyOf(document.item),
+      vectorize(document.vector, idf),
+    ]),
   );
 
-  return {
-    id: stableClusterId(documents),
-    documents,
-    vector,
-    strength:
-      Math.log1p(totalWeight) *
-      (0.45 + cohesion),
-    keywordCounts,
-  };
-}
-
-function discoverInterestClusters(
-  documents: NarrativeDocument[],
-): NarrativeCluster[] {
-  if (documents.length < MIN_CLUSTER_SIZE) {
-    return [];
-  }
-
-  const idf = buildInverseDocumentFrequency(documents);
-  const vectors = makeDocumentVectors(documents, idf);
-
-  let groups: NarrativeDocument[][] = documents.map(
-    (document) => [document],
-  );
-
-  /*
-   * Average-link agglomerative clustering discovers groups
-   * from the viewing corpus. There are no named taste categories,
-   * manually assigned concept IDs or fixed shelf headings.
-   */
+  let groups = documents.map((document) => [document]);
 
   while (groups.length > 1) {
     let bestLeft = -1;
     let bestRight = -1;
     let bestSimilarity = 0;
 
-    for (let left = 0; left < groups.length; left++) {
-      for (
-        let right = left + 1;
-        right < groups.length;
-        right++
-      ) {
-        const similarity = averageLinkSimilarity(
-          groups[left],
-          groups[right],
-          vectors,
-        );
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        let total = 0;
+        let count = 0;
+
+        for (const a of groups[i]) {
+          for (const b of groups[j]) {
+            const av = vectors.get(keyOf(a.item));
+            const bv = vectors.get(keyOf(b.item));
+
+            if (!av || !bv) continue;
+
+            total += cosine(av, bv);
+            count++;
+          }
+        }
+
+        const similarity = count > 0
+          ? total / count
+          : 0;
 
         if (similarity > bestSimilarity) {
           bestSimilarity = similarity;
-          bestLeft = left;
-          bestRight = right;
+          bestLeft = i;
+          bestRight = j;
         }
       }
     }
 
-    if (
-      bestLeft < 0 ||
-      bestRight < 0 ||
-      bestSimilarity < MIN_CLUSTER_SIMILARITY
-    ) {
+    if (bestLeft < 0 || bestRight < 0 || bestSimilarity < 0.045) {
       break;
     }
 
@@ -1092,194 +713,154 @@ function discoverInterestClusters(
   }
 
   return groups
-    .filter(
-      (group) => group.length >= MIN_CLUSTER_SIZE,
-    )
-    .map((group) =>
-      buildCluster(group, vectors),
-    )
+    .filter((group) => group.length >= MIN_CLUSTER_SIZE)
+    .map((group) => {
+      const centroid = new Map<string, number>();
+
+      let mass = 0;
+
+      for (const document of group) {
+        const vector = vectors.get(keyOf(document.item));
+
+        if (vector) {
+          addVector(centroid, vector, document.weight);
+        }
+
+        mass += document.weight;
+      }
+
+      let cohesion = 0;
+      let pairs = 0;
+
+      for (let i = 0; i < group.length; i++) {
+        for (let j = i + 1; j < group.length; j++) {
+          const a = vectors.get(keyOf(group[i].item));
+          const b = vectors.get(keyOf(group[j].item));
+
+          if (!a || !b) continue;
+
+          cohesion += cosine(a, b);
+          pairs++;
+        }
+      }
+
+      const averageCohesion = pairs > 0
+        ? cohesion / pairs
+        : 0;
+
+      return {
+        documents: group,
+        vector: centroid,
+        strength: Math.log1p(mass) * (0.4 + averageCohesion),
+      };
+    })
     .sort((a, b) => b.strength - a.strength)
     .slice(0, MAX_CLUSTERS);
 }
 
 /* =========================================================
-   DYNAMIC SHELF-NAME GENERATION
+   DYNAMIC SEMANTIC TITLE GENERATION
    ========================================================= */
 
-function getClusterLabelTerms(
-  cluster: NarrativeCluster,
-): KeywordTerm[] {
-  const stats = new Map<string, {
-    display: string;
-    kind: KeywordTerm["kind"];
+function getSharedNarrativePhrases(
+  cluster: Cluster,
+): Array<{ phrase: string; score: number }> {
+  const counts = new Map<string, {
+    docs: Set<string>;
     score: number;
-    docs: number;
   }>();
 
   for (const document of cluster.documents) {
-    const seenInDocument = new Set<string>();
+    const documentKey = keyOf(document.item);
+    const seen = new Set<string>();
 
-    for (const [term, frequency] of document.rawTerms) {
-      let kind: KeywordTerm["kind"] | null = null;
-      let display = "";
+    for (const [term, frequency] of document.vector) {
+      if (!term.startsWith("p:")) continue;
 
-      if (term.startsWith("tag:")) {
-        kind = "tag";
-        display = term.slice(4).replace(/_/g, " ");
-      } else if (term.startsWith("trigram:")) {
-        kind = "trigram";
-        display = term.slice(8).replace(/_/g, " ");
-      } else if (term.startsWith("bigram:")) {
-        kind = "bigram";
-        display = term.slice(7).replace(/_/g, " ");
-      }
+      const phrase = term.slice(2).replace(/_/g, " ");
 
       if (
-        !kind ||
-        !display ||
-        seenInDocument.has(term)
+        isBadMetadataPhrase(phrase) ||
+        phrase.split(" ").length < 2 ||
+        phrase.split(" ").length > 3
       ) {
         continue;
       }
 
-      seenInDocument.add(term);
+      if (seen.has(phrase)) continue;
+      seen.add(phrase);
 
-      const existing = stats.get(term);
-      const kindWeight =
-        kind === "tag"
-          ? 1.35
-          : kind === "trigram"
-            ? 1.15
-            : 1;
+      const entry = counts.get(phrase) ?? {
+        docs: new Set<string>(),
+        score: 0,
+      };
 
-      if (existing) {
-        existing.score +=
-          Math.log1p(frequency) *
-          document.weight *
-          kindWeight;
+      entry.docs.add(documentKey);
+      entry.score +=
+        Math.log1p(frequency) * document.weight;
 
-        existing.docs += 1;
-      } else {
-        stats.set(term, {
-          display,
-          kind,
-          score:
-            Math.log1p(frequency) *
-            document.weight *
-            kindWeight,
-          docs: 1,
-        });
-      }
+      counts.set(phrase, entry);
     }
   }
 
-  const values = [...stats.entries()].map(
-    ([key, value]) => ({
-      key,
-      display: value.display,
-      kind: value.kind,
+  return [...counts.entries()]
+    .filter(([, value]) =>
+      value.docs.size >= 2,
+    )
+    .map(([phrase, value]) => ({
+      phrase,
       score:
         value.score *
-        (0.35 + value.docs / cluster.documents.length),
-      documentFrequency: value.docs,
-    }),
-  );
-
-  /* Shared descriptive phrases outrank phrases found in only one seed. */
-  const shared = values.filter(
-    (value) => value.documentFrequency >= 2,
-  );
-
-  const source = shared.length > 0
-    ? shared
-    : values.filter(
-        (value) =>
-          value.kind === "tag" ||
-          value.kind === "trigram",
-      );
-
-  return source
-    .sort((a, b) => {
-      const kindPriority = (value: KeywordTerm) =>
-        value.kind === "tag"
-          ? 0.14
-          : value.kind === "trigram"
-            ? 0.08
-            : 0;
-
-      return (
-        b.score + kindPriority(b) -
-        (a.score + kindPriority(a))
-      );
-    })
-    .filter(
-      (value) =>
-        value.display.split(" ").length >= 2,
-    )
-    .slice(0, 5);
+        (0.5 + value.docs.size / cluster.documents.length),
+    }))
+    .sort((a, b) => b.score - a.score);
 }
 
 function generateDynamicShelfTitle(
-  cluster: NarrativeCluster,
-): string {
-  const phrases = getClusterLabelTerms(cluster)
-    .map((entry) => entry.display)
-    .filter(
-      (phrase, index, all) =>
-        all.findIndex(
-          (candidate) =>
-            normalize(candidate) === normalize(phrase),
-        ) === index,
-    )
-    .slice(0, 3);
+  cluster: Cluster,
+): string | null {
+  const phrases = getSharedNarrativePhrases(cluster);
 
-  if (phrases.length === 0) {
-    const seedTitles = cluster.documents
-      .slice()
-      .sort((a, b) => b.weight - a.weight)
-      .slice(0, 2)
-      .map((document) => titleOf(document.item));
+  if (phrases.length === 0) return null;
 
-    return seedTitles.length > 1
-      ? `${seedTitles[0]} & ${seedTitles[1]}`
-      : seedTitles[0] ?? "Discovered From Your Viewing";
+  const selected: string[] = [];
+
+  for (const candidate of phrases) {
+    const words = candidate.phrase.split(" ");
+
+    const overlaps = selected.some((existing) => {
+      const existingWords = existing.split(" ");
+      const shared = words.filter((word) =>
+        existingWords.includes(word),
+      ).length;
+
+      return shared >= Math.min(words.length, existingWords.length) - 1;
+    });
+
+    if (!overlaps) {
+      selected.push(candidate.phrase);
+    }
+
+    if (selected.length === 2) break;
   }
 
-  const display = phrases.map(titleCase);
+  if (selected.length === 0) return null;
 
-  if (display.length === 1) return display[0];
-  if (display.length === 2) {
-    return `${display[0]} & ${display[1]}`;
-  }
-
-  return `${display[0]}, ${display[1]} & ${display[2]}`;
+  return selected.map(titleCase).join(" & ");
 }
 
-function buildClusterReason(
-  cluster: NarrativeCluster,
-): string {
-  const titleTerms = getClusterLabelTerms(cluster)
-    .slice(0, 3)
-    .map((entry) => entry.display);
-
-  const signalText = titleTerms.length > 0
-    ? titleTerms.join(", ")
-    : "recurring story and metadata patterns";
+function buildReason(cluster: Cluster): string {
+  const count = cluster.documents.length;
 
   return (
-    `Discovered from ${cluster.documents.length} titles ` +
-    `you engaged with. Shared signals: ${signalText}.`
+    `Discovered from recurring narrative patterns across ` +
+    `${count} titles you engaged with.`
   );
 }
 
 /* =========================================================
-   KEYWORD-BASED CANDIDATE RETRIEVAL
+   CANDIDATE RETRIEVAL
    ========================================================= */
-
-const keywordCache = new Map<
-  string,
-  CacheEntry<number | null>
->();
 
 async function resolveKeywordId(
   keyword: string,
@@ -1289,41 +870,34 @@ async function resolveKeywordId(
 
   const cached = keywordCache.get(key);
 
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.value;
+  if (cached && cached.expires > Date.now()) {
+    return cached.id;
   }
 
   const response = await tmdb<{
-    results?: Array<{
-      id?: number;
-      name?: string;
-    }>;
+    results?: Array<{ id?: number; name?: string }>;
   }>("/search/keyword", {
     query: keyword,
     page: "1",
   });
 
-  const exactMatch = (response?.results ?? []).find(
+  const match = (response?.results ?? []).find(
     (entry) =>
       typeof entry.id === "number" &&
-      typeof entry.name === "string" &&
-      normalize(entry.name) === key,
+      normalize(entry.name ?? "") === key,
   );
 
-  const id =
-    typeof exactMatch?.id === "number"
-      ? exactMatch.id
-      : null;
+  const id = match?.id ?? null;
 
   keywordCache.set(key, {
-    expiresAt: Date.now() + KEYWORD_CACHE_TTL,
-    value: id,
+    expires: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    id,
   });
 
   return id;
 }
 
-async function fetchKeywordCandidates(
+async function fetchCandidates(
   type: ContentType,
   keywordId: number,
 ): Promise<RecommendationItem[]> {
@@ -1340,46 +914,28 @@ async function fetchKeywordCandidates(
 
   return (response?.results ?? [])
     .map((raw): RecommendationItem | null => {
-      const id = asNumber(raw.id);
-      if (id <= 0) return null;
+      const id = numberValue(raw.id);
+      if (!id) return null;
 
       return {
         id,
         mediaType: type,
-
-        title:
-          asString(raw.title) || undefined,
-
-        name:
-          asString(raw.name) || undefined,
-
-        overview:
-          asString(raw.overview) || undefined,
-
-        poster_path:
-          asString(raw.poster_path) || null,
-
-        backdrop_path:
-          asString(raw.backdrop_path) || null,
-
-        vote_average: asNumber(raw.vote_average),
-        vote_count: asNumber(raw.vote_count),
-        popularity: asNumber(raw.popularity),
-
-        release_date:
-          asString(raw.release_date) || undefined,
-
-        first_air_date:
-          asString(raw.first_air_date) || undefined,
-
+        title: stringValue(raw.title) || undefined,
+        name: stringValue(raw.name) || undefined,
+        overview: stringValue(raw.overview) || undefined,
+        poster_path: stringValue(raw.poster_path) || null,
+        backdrop_path: stringValue(raw.backdrop_path) || null,
+        vote_average: numberValue(raw.vote_average),
+        vote_count: numberValue(raw.vote_count),
+        popularity: numberValue(raw.popularity),
+        release_date: stringValue(raw.release_date) || undefined,
+        first_air_date: stringValue(raw.first_air_date) || undefined,
         original_language:
-          asString(raw.original_language) || undefined,
-
+          stringValue(raw.original_language) || undefined,
         genre_ids: Array.isArray(raw.genre_ids)
           ? raw.genre_ids.filter(
-              (value): value is number =>
-                typeof value === "number" &&
-                Number.isFinite(value),
+              (id): id is number =>
+                typeof id === "number" && Number.isFinite(id),
             )
           : [],
       };
@@ -1390,125 +946,91 @@ async function fetchKeywordCandidates(
     );
 }
 
+function getClusterKeywords(cluster: Cluster): string[] {
+  const counts = new Map<string, number>();
+
+  for (const document of cluster.documents) {
+    for (const keyword of document.keywords) {
+      const key = normalize(keyword);
+
+      if (
+        !key ||
+        isBadMetadataPhrase(key) ||
+        key.split(" ").length > 4
+      ) {
+        continue;
+      }
+
+      counts.set(key, (counts.get(key) ?? 0) + document.weight);
+    }
+  }
+
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([keyword]) => keyword);
+}
+
 function addCandidate(
-  candidates: Map<string, CandidateRecord>,
+  target: Map<string, Candidate>,
   item: RecommendationItem,
-  clusterIds: string[] = [],
+  clusterIndex: number,
 ): void {
-  const key = mediaKey(item);
-  const existing = candidates.get(key);
+  const key = keyOf(item);
+  const existing = target.get(key);
 
-  if (!existing) {
-    candidates.set(key, {
-      item,
-      clusterSources: new Set(clusterIds),
-    });
-
+  if (existing) {
+    existing.sourceClusters.add(clusterIndex);
     return;
   }
 
-  existing.item = {
-    ...existing.item,
-    ...item,
-
-    title:
-      existing.item.title ?? item.title,
-
-    name:
-      existing.item.name ?? item.name,
-
-    overview:
-      existing.item.overview || item.overview,
-
-    poster_path:
-      existing.item.poster_path ?? item.poster_path,
-
-    backdrop_path:
-      existing.item.backdrop_path ?? item.backdrop_path,
-  };
-
-  for (const clusterId of clusterIds) {
-    existing.clusterSources.add(clusterId);
-  }
+  target.set(key, {
+    item,
+    sourceClusters: new Set([clusterIndex]),
+  });
 }
 
-function buildDiscoveryRequests(
-  clusters: NarrativeCluster[],
-): DiscoveryRequest[] {
-  const requests = new Map<string, Set<string>>();
-
-  for (const cluster of clusters) {
-    const keywords = [...cluster.keywordCounts.values()]
-      .sort((a, b) => {
-        const scoreA =
-          a.weight * (a.count >= 2 ? 1.25 : 1);
-
-        const scoreB =
-          b.weight * (b.count >= 2 ? 1.25 : 1);
-
-        return scoreB - scoreA;
-      })
-      .slice(0, MAX_QUERIES_PER_CLUSTER);
-
-    for (const entry of keywords) {
-      const key = normalize(entry.name);
-      if (!key) continue;
-
-      const ids =
-        requests.get(key) ?? new Set<string>();
-
-      ids.add(cluster.id);
-      requests.set(key, ids);
-    }
-  }
-
-  return [...requests.entries()]
-    .slice(0, MAX_DISCOVERY_QUERIES)
-    .map(([keyword, clusterIds]) => ({
-      keyword,
-      clusterIds: [...clusterIds],
-    }));
-}
-
-async function retrieveCandidatePool(
+async function retrieveCandidates(
   type: ContentType,
-  clusters: NarrativeCluster[],
+  clusters: Cluster[],
   recommendations: RecommendationItem[],
-): Promise<Map<string, CandidateRecord>> {
-  const candidates = new Map<string, CandidateRecord>();
+): Promise<Map<string, Candidate>> {
+  const candidates = new Map<string, Candidate>();
 
-  /* The top For You shelf is kept separate from narrative shelves. */
   for (const item of recommendations.slice(12)) {
-    if (item.mediaType === type) {
-      addCandidate(candidates, item);
-    }
+    if (item.mediaType !== type) continue;
+
+    candidates.set(keyOf(item), {
+      item,
+      sourceClusters: new Set(),
+    });
   }
 
-  const requests = buildDiscoveryRequests(clusters);
+  const requests = clusters.flatMap(
+    (cluster, clusterIndex) =>
+      getClusterKeywords(cluster)
+        .map((keyword) => ({
+          keyword,
+          clusterIndex,
+        })),
+  );
 
-  const discovered = await mapWithConcurrency(
-    requests,
+  const discovered = await mapConcurrent(
+    requests.slice(0, 16),
     DISCOVERY_CONCURRENCY,
     async (request) => {
-      const keywordId = await resolveKeywordId(
-        request.keyword,
-      );
+      const id = await resolveKeywordId(request.keyword);
 
-      if (!keywordId) {
+      if (!id) {
         return {
-          clusterIds: request.clusterIds,
+          clusterIndex: request.clusterIndex,
           items: [] as RecommendationItem[],
         };
       }
 
-      const items = await fetchKeywordCandidates(
-        type,
-        keywordId,
-      );
-
       return {
-        clusterIds: request.clusterIds,
-        items,
+        clusterIndex: request.clusterIndex,
+        items: await fetchCandidates(type, id),
       };
     },
   );
@@ -1518,7 +1040,7 @@ async function retrieveCandidatePool(
       addCandidate(
         candidates,
         item,
-        result.clusterIds,
+        result.clusterIndex,
       );
     }
   }
@@ -1527,39 +1049,39 @@ async function retrieveCandidatePool(
 }
 
 /* =========================================================
-   EXCLUSION AND CANDIDATE SCORING
+   EXCLUSIONS AND RANKING
    ========================================================= */
 
-function getSuppressedIds(
+function getExcludedIds(
   type: ContentType,
   vectors: FeedbackVector[],
 ): Set<string> {
   const excluded = new Set<string>();
 
   try {
-    for (const entry of getWatchHistory()) {
+    for (const item of getWatchHistory()) {
       if (
-        entry?.type === type &&
-        Number.isFinite(entry.media_id)
+        item?.type === type &&
+        Number.isFinite(item.media_id)
       ) {
-        excluded.add(`${type}:${entry.media_id}`);
+        excluded.add(`${type}:${item.media_id}`);
       }
     }
   } catch {
-    // Watch history is optional.
+    // Optional local data.
   }
 
   try {
-    for (const entry of getLocalWatchlist()) {
+    for (const item of getLocalWatchlist()) {
       if (
-        entry?.type === type &&
-        Number.isFinite(entry.id)
+        item?.type === type &&
+        Number.isFinite(item.id)
       ) {
-        excluded.add(`${type}:${entry.id}`);
+        excluded.add(`${type}:${item.id}`);
       }
     }
   } catch {
-    // Watchlist is optional.
+    // Optional local data.
   }
 
   for (const vector of vectors) {
@@ -1577,189 +1099,125 @@ function getSuppressedIds(
   return excluded;
 }
 
-function qualityScore(
-  item: RecommendationItem,
-): number {
-  const rating = clamp(
-    item.vote_average ?? 0,
-    0,
-    10,
-  ) / 10;
-
-  const votes = Math.max(
-    0,
-    item.vote_count ?? 0,
-  );
-
+function quality(item: RecommendationItem): number {
+  const rating = clamp(item.vote_average ?? 0, 0, 10) / 10;
+  const votes = Math.max(0, item.vote_count ?? 0);
   const confidence = votes / (votes + 70);
 
-  const adjustedRating =
-    rating * confidence +
-    0.58 * (1 - confidence);
+  const adjusted =
+    rating * confidence + 0.58 * (1 - confidence);
 
-  const popularity = Math.max(
-    0,
-    item.popularity ?? 0,
-  );
-
-  const popularitySignal = clamp(
-    Math.log1p(popularity) / Math.log1p(1500),
+  const popularity = clamp(
+    Math.log1p(Math.max(0, item.popularity ?? 0)) /
+      Math.log1p(1500),
     0,
     1,
   );
 
-  return clamp(
-    adjustedRating * 0.86 +
-      popularitySignal * 0.14,
-    0,
-    1,
-  );
+  return adjusted * 0.86 + popularity * 0.14;
 }
 
-function buildNegativeProfile(
-  documents: NarrativeDocument[],
-  idf: Map<string, number>,
-): SparseVector {
-  const profile: SparseVector = new Map();
+function scoreClusterCandidates(
+  cluster: Cluster,
+  clusterIndex: number,
+  candidates: Candidate[],
+  allPositive: Document[],
+  negative: Document[],
+  excluded: Set<string>,
+  used: Set<string>,
+): ScoredCandidate[] {
+  const corpus = [
+    ...allPositive,
+    ...negative,
+    ...candidates.map((candidate) => ({
+      vector: extractTextTerms(candidate.item.overview ?? ""),
+    })),
+  ];
 
-  for (const document of documents) {
-    addWeightedVector(
-      profile,
-      buildVector(document.rawTerms, idf),
+  const idf = buildIdf(corpus);
+
+  const positiveProfile = new Map<string, number>();
+
+  for (const document of cluster.documents) {
+    addVector(
+      positiveProfile,
+      vectorize(document.vector, idf),
       document.weight,
     );
   }
 
-  return profile;
-}
+  const negativeProfile = new Map<string, number>();
 
-function scoreCandidatesForCluster(
-  cluster: NarrativeCluster,
-  candidates: CandidateRecord[],
-  allDocuments: NarrativeDocument[],
-  negativeDocuments: NarrativeDocument[],
-  recommendationRanks: Map<string, number>,
-  suppressed: Set<string>,
-): ScoredCandidate[] {
-  const candidateDocuments = candidates.map((candidate) => ({
-    rawTerms: extractRawTerms(
-      candidate.item.overview ?? "",
-      [],
-    ),
-  }));
-
-  const idf = buildInverseDocumentFrequency([
-    ...allDocuments,
-    ...negativeDocuments,
-    ...candidateDocuments,
-  ]);
-
-  const negativeProfile = buildNegativeProfile(
-    negativeDocuments,
-    idf,
-  );
-
-  const positiveVectors = cluster.documents.map(
-    (document) => ({
-      vector: buildVector(document.rawTerms, idf),
-      weight: document.weight,
-    }),
-  );
-
-  const clusterProfile: SparseVector = new Map();
-
-  for (const seed of positiveVectors) {
-    addWeightedVector(
-      clusterProfile,
-      seed.vector,
-      seed.weight,
+  for (const document of negative) {
+    addVector(
+      negativeProfile,
+      vectorize(document.vector, idf),
+      document.weight,
     );
   }
+
+  const seedVectors = cluster.documents.map((document) => ({
+    vector: vectorize(document.vector, idf),
+    weight: document.weight,
+  }));
 
   const ranked: ScoredCandidate[] = [];
 
   for (const candidate of candidates) {
     const item = candidate.item;
-    const key = mediaKey(item);
+    const key = keyOf(item);
 
-    if (suppressed.has(key)) continue;
+    if (excluded.has(key) || used.has(key)) continue;
 
-    const vector = buildVector(
-      extractRawTerms(item.overview ?? "", []),
+    const vector = vectorize(
+      extractTextTerms(item.overview ?? ""),
       idf,
     );
 
-    const aggregateFit = cosineSimilarity(
-      vector,
-      clusterProfile,
-    );
+    const aggregate = cosine(vector, positiveProfile);
+    const negativeFit = cosine(vector, negativeProfile);
 
-    let strongestFit = 0;
+    let strongest = 0;
 
-    for (const seed of positiveVectors) {
-      strongestFit = Math.max(
-        strongestFit,
-        cosineSimilarity(vector, seed.vector) *
+    for (const seed of seedVectors) {
+      strongest = Math.max(
+        strongest,
+        cosine(vector, seed.vector) *
           Math.min(1, seed.weight),
       );
     }
 
     const narrativeFit =
-      aggregateFit * 0.68 +
-      strongestFit * 0.32;
+      aggregate * 0.7 + strongest * 0.3;
 
-    const sourceEvidence =
-      candidate.clusterSources.has(cluster.id)
-        ? 1
-        : 0;
+    const discoveryEvidence =
+      candidate.sourceClusters.has(clusterIndex) ? 1 : 0;
 
-    const negativeFit = cosineSimilarity(
-      vector,
-      negativeProfile,
-    );
-
-    const rank = recommendationRanks.get(key);
-
-    const recommendationSignal = rank === undefined
-      ? 0
-      : clamp(1 - rank / 36, 0, 1);
-
-    /* A keyword match can enter the pool, but synopsis fit decides ranking. */
     if (
-      narrativeFit < 0.035 &&
-      sourceEvidence === 0
+      narrativeFit < 0.025 &&
+      discoveryEvidence === 0
     ) {
       continue;
     }
 
     const score =
-      narrativeFit * 0.76 +
-      sourceEvidence * 0.13 +
-      qualityScore(item) * 0.075 +
-      recommendationSignal * 0.035 -
-      negativeFit * 0.2;
+      narrativeFit * 0.78 +
+      discoveryEvidence * 0.1 +
+      quality(item) * 0.12 -
+      negativeFit * 0.24;
 
-    ranked.push({
-      item,
-      score,
-    });
+    ranked.push({ item, score });
   }
 
-  return ranked.sort(
-    (a, b) => b.score - a.score,
-  );
+  return ranked.sort((a, b) => b.score - a.score);
 }
 
-/* =========================================================
-   ROW DIVERSITY
-   ========================================================= */
-
-function selectDiverseItems(
+function selectDiverse(
   ranked: ScoredCandidate[],
   used: Set<string>,
 ): RecommendationItem[] {
   const remaining = ranked.filter(
-    ({ item }) => !used.has(mediaKey(item)),
+    (entry) => !used.has(keyOf(entry.item)),
   );
 
   const selected: RecommendationItem[] = [];
@@ -1770,28 +1228,21 @@ function selectDiverseItems(
     selected.length < MAX_ITEMS_PER_ROW
   ) {
     let bestIndex = -1;
-    let bestScore = Number.NEGATIVE_INFINITY;
+    let bestScore = -Infinity;
 
-    for (
-      let index = 0;
-      index < remaining.length;
-      index++
-    ) {
-      const candidate = remaining[index];
-      let adjustedScore = candidate.score;
+    for (let index = 0; index < remaining.length; index++) {
+      const entry = remaining[index];
+      let adjusted = entry.score;
 
-      for (const genreId of candidate.item.genre_ids ?? []) {
-        const count = genreCounts.get(genreId) ?? 0;
+      for (const genre of entry.item.genre_ids ?? []) {
+        const count = genreCounts.get(genre) ?? 0;
 
-        if (count >= 4) {
-          adjustedScore -= 0.06;
-        } else if (count >= 3) {
-          adjustedScore -= 0.025;
-        }
+        if (count >= 4) adjusted -= 0.055;
+        else if (count >= 3) adjusted -= 0.025;
       }
 
-      if (adjustedScore > bestScore) {
-        bestScore = adjustedScore;
+      if (adjusted > bestScore) {
+        bestScore = adjusted;
         bestIndex = index;
       }
     }
@@ -1803,10 +1254,10 @@ function selectDiverseItems(
 
     selected.push(chosen.item);
 
-    for (const genreId of chosen.item.genre_ids ?? []) {
+    for (const genre of chosen.item.genre_ids ?? []) {
       genreCounts.set(
-        genreId,
-        (genreCounts.get(genreId) ?? 0) + 1,
+        genre,
+        (genreCounts.get(genre) ?? 0) + 1,
       );
     }
   }
@@ -1815,154 +1266,128 @@ function selectDiverseItems(
 }
 
 /* =========================================================
-   MAIN HOMEPAGE INTELLIGENCE PIPELINE
+   MAIN PIPELINE
    ========================================================= */
 
 export async function buildNarrativeHomepageRows(
   type: ContentType,
   recommendations: RecommendationItem[],
 ): Promise<NarrativeHomepageRow[]> {
-  let feedbackVectors: FeedbackVector[];
+  let feedback: FeedbackVector[];
 
   try {
-    feedbackVectors = getFeedbackVectors(type);
+    feedback = getFeedbackVectors(type);
   } catch {
     return [];
   }
 
-  const positiveSeeds = selectPositiveSeeds(
-    feedbackVectors,
-  );
+  const positiveSeeds = getPositiveSeeds(feedback);
 
   if (positiveSeeds.length < MIN_CLUSTER_SIZE) {
     return [];
   }
 
-  const negativeSeeds = selectNegativeSeeds(
-    feedbackVectors,
-  );
+  const negativeSeeds = getNegativeSeeds(feedback);
 
-  const [
-    positiveResults,
-    negativeResults,
-  ] = await Promise.all([
-    mapWithConcurrency(
+  const [positiveResults, negativeResults] = await Promise.all([
+    mapConcurrent(
       positiveSeeds,
       DETAIL_CONCURRENCY,
-      fetchNarrativeDetail,
+      fetchSeedDocument,
     ),
-    mapWithConcurrency(
+    mapConcurrent(
       negativeSeeds,
       DETAIL_CONCURRENCY,
-      fetchNarrativeDetail,
+      fetchSeedDocument,
     ),
   ]);
 
   const positiveDocuments = positiveResults.filter(
-    (document): document is NarrativeDocument =>
-      document !== null,
+    (document): document is Document => document !== null,
+  );
+
+  const negativeDocuments = negativeResults.filter(
+    (document): document is Document => document !== null,
   );
 
   if (positiveDocuments.length < MIN_CLUSTER_SIZE) {
     return [];
   }
 
-  const negativeDocuments = negativeResults.filter(
-    (document): document is NarrativeDocument =>
-      document !== null,
-  );
+  const clusters = clusterDocuments(positiveDocuments);
 
-  const clusters = discoverInterestClusters(
-    positiveDocuments,
-  );
+  if (clusters.length === 0) return [];
 
-  if (clusters.length === 0) {
-    return [];
-  }
-
-  const candidateMap = await retrieveCandidatePool(
+  const candidates = await retrieveCandidates(
     type,
     clusters,
     recommendations,
   );
 
-  if (candidateMap.size === 0) {
-    return [];
+  if (candidates.size === 0) return [];
+
+  const excluded = getExcludedIds(type, feedback);
+
+  /*
+   * Keep For You separate from narrative shelves.
+   */
+  for (const item of recommendations.slice(0, 12)) {
+    excluded.add(keyOf(item));
   }
 
-  const candidates = [...candidateMap.values()];
-
-  const suppressed = getSuppressedIds(
-    type,
-    feedbackVectors,
+  const candidateList = [...candidates.values()].filter(
+    (candidate) => candidate.item.mediaType === type,
   );
 
-  /* Reserve For You titles so generated rows do not repeat that shelf. */
-  for (const item of recommendations.slice(0, 12)) {
-    suppressed.add(mediaKey(item));
-  }
-
-  const recommendationRanks = new Map<string, number>();
-
-  recommendations.forEach((item, index) => {
-    recommendationRanks.set(
-      mediaKey(item),
-      index,
-    );
-  });
-
-  const used = new Set<string>(suppressed);
-  const rows: NarrativeHomepageRow[] = [];
+  const used = new Set(excluded);
   const usedTitles = new Set<string>();
+  const rows: NarrativeHomepageRow[] = [];
 
-  for (const cluster of clusters) {
-    const ranked = scoreCandidatesForCluster(
+  for (let index = 0; index < clusters.length; index++) {
+    const cluster = clusters[index];
+
+    const title = generateDynamicShelfTitle(cluster);
+
+    /*
+     * No weak or metadata-only title gets a shelf.
+     * Better to show fewer meaningful rows than fabricate labels.
+     */
+    if (!title) continue;
+
+    const normalizedTitle = normalize(title);
+
+    if (usedTitles.has(normalizedTitle)) continue;
+
+    const ranked = scoreClusterCandidates(
       cluster,
-      candidates.filter(
-        (candidate) => candidate.item.mediaType === type,
-      ),
+      index,
+      candidateList,
       positiveDocuments,
       negativeDocuments,
-      recommendationRanks,
+      excluded,
       used,
     );
 
-    const selected = selectDiverseItems(
-      ranked,
-      used,
-    );
+    const items = selectDiverse(ranked, used);
 
-    if (selected.length < MIN_ITEMS_PER_ROW) {
-      continue;
-    }
-
-    const generatedTitle =
-      generateDynamicShelfTitle(cluster);
-
-    const normalizedTitle = normalize(generatedTitle);
-
-    if (usedTitles.has(normalizedTitle)) {
-      continue;
-    }
+    if (items.length < MIN_ITEMS_PER_ROW) continue;
 
     usedTitles.add(normalizedTitle);
 
-    for (const item of selected) {
-      used.add(mediaKey(item));
+    for (const item of items) {
+      used.add(keyOf(item));
     }
 
     rows.push({
-      id: `discovered-${slug(generatedTitle) || rows.length + 1}`,
-      title: generatedTitle,
-      reason: buildClusterReason(cluster),
-      items: selected,
+      id: `narrative-${index}-${normalizedTitle.replace(/\s+/g, "-")}`,
+      title,
+      reason: buildReason(cluster),
+      items,
       affinity: cluster.strength,
       family: "theme",
     });
 
-    if (rows.length >= MAX_ROWS) {
-      break;
-    }
+    if (rows.length >= MAX_ROWS) break;
   }
 
   return rows;
@@ -1974,6 +1399,5 @@ export async function buildNarrativeHomepageRows(
 
 export function clearNarrativeHomepageEngineCache(): void {
   detailCache.clear();
-  detailInFlight.clear();
   keywordCache.clear();
 }
