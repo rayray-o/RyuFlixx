@@ -1,3 +1,4 @@
+
 import withPWAInit from "@ducanh2912/next-pwa";
 import { NextConfig } from "next/dist/server/config";
 
@@ -9,12 +10,14 @@ const withPWA = withPWAInit({
   cacheOnFrontEndNav: false,
   aggressiveFrontEndNavCaching: false,
   workboxOptions: {
+    skipWaiting: true,
+    clientsClaim: true,
+    cleanupOutdatedCaches: true,
     disableDevLogs: true,
   },
 });
 
 const nextConfig: NextConfig = {
-  // https://github.com/payloadcms/payload/issues/12550#issuecomment-2939070941
   turbopack: {
     resolveExtensions: [
       ".mdx",
@@ -26,6 +29,7 @@ const nextConfig: NextConfig = {
       ".json",
     ],
   },
+
   experimental: {
     optimizePackageImports: [
       "@heroui/react",
