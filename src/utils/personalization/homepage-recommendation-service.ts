@@ -15,13 +15,35 @@ import type { TasteProfile } from "@/utils/personalization/taste-engine";
 import { getProfileStorageKey } from "@/utils/profiles";
 import { getAllExplicitFeedback } from "@/utils/personalization/explicit-feedback-engine";
 
+/* =========================================================
+   CONFIGURATION
+   ========================================================= */
+
 const BASE_URL = "https://api.themoviedb.org/3";
-const CACHE_TTL = 10 * 60 * 1000;
+
+const GENERATION_CACHE_TTL = 8 * 60 * 1000;
+const SNAPSHOT_TTL = 5 * 60 * 1000;
+
 const MAX_ROWS = 9;
-const ROW_SIZE = 18;
-const REQUEST_TIMEOUT = 5000;
+const MAX_ITEMS_PER_ROW = 18;
+const MIN_ITEMS_PER_ROW = 4;
+
+const MAX_CANDIDATES = 18;
+const MAX_PARALLEL_REQUESTS = 3;
+
+const REQUEST_TIMEOUT = 5500;
 
 type RawItem = Record<string, unknown>;
+
+type RowFamily =
+  | "genre"
+  | "theme"
+  | "people"
+  | "language"
+  | "country"
+  | "era"
+  | "fresh"
+  | "discovery";
 
 export type HomepageRow = {
   id: string;
@@ -29,104 +51,129 @@ export type HomepageRow = {
   reason: string;
   items: RecommendationItem[];
   affinity: number;
-  family: "genre" | "language" | "country" | "discovery";
+  family: RowFamily;
 };
 
 type RowCandidate = {
   id: string;
   title: string;
   reason: string;
-  family: HomepageRow["family"];
+  family: RowFamily;
   affinity: number;
   params: Record<string, string>;
+  specificity: number;
 };
 
-type TasteSignal = {
-  name: string;
-  score: number;
-  id?: number;
+export type HomepageRecommendationSnapshot = {
+  eligible: boolean;
+  forYou: RecommendationItem[];
+  rows: HomepageRow[];
 };
 
-type InterestData = {
-  genres: TasteSignal[];
-  languages: TasteSignal[];
-  countries: TasteSignal[];
-};
+type HomepageRecommendationListener = (
+  snapshot: HomepageRecommendationSnapshot,
+) => void;
 
-type CachedRows = {
+type CacheEntry = {
   expiresAt: number;
   rows: HomepageRow[];
 };
 
-const cache = new Map<string, CachedRows>();
-const inFlight = new Map<string, Promise<HomepageRow[]>>();
+type SnapshotEntry = {
+  expiresAt: number;
+  snapshot: HomepageRecommendationSnapshot;
+};
+
+type PersistedSnapshot = SnapshotEntry & {
+  key: string;
+};
+
+const generationCache = new Map<string, CacheEntry>();
+const generationInFlight = new Map<string, Promise<HomepageRow[]>>();
+
+const snapshotCache = new Map<string, SnapshotEntry>();
+const snapshotInFlight = new Map<string, Promise<void>>();
+
+const listeners = new Map<
+  string,
+  Set<HomepageRecommendationListener>
+>();
+
+const DB_NAME = "ryuflix-homepage-recommendations";
+const DB_VERSION = 1;
+const DB_STORE = "snapshots";
+const SNAPSHOT_BASE_KEY = "ryuflix_homepage_recommendations_v3";
+
+let databasePromise: Promise<IDBDatabase | null> | null = null;
+
+/* =========================================================
+   CATALOGUE METADATA
+   ========================================================= */
 
 const MOVIE_GENRES: Record<string, number> = {
-  Action: 28,
-  Adventure: 12,
-  Animation: 16,
-  Comedy: 35,
-  Crime: 80,
-  Documentary: 99,
-  Drama: 18,
-  Family: 10751,
-  Fantasy: 14,
-  History: 36,
-  Horror: 27,
-  Music: 10402,
-  Mystery: 9648,
-  Romance: 10749,
-  "Science Fiction": 878,
-  Thriller: 53,
-  War: 10752,
-  Western: 37,
+  action: 28,
+  adventure: 12,
+  animation: 16,
+  comedy: 35,
+  crime: 80,
+  documentary: 99,
+  drama: 18,
+  family: 10751,
+  fantasy: 14,
+  history: 36,
+  horror: 27,
+  music: 10402,
+  mystery: 9648,
+  romance: 10749,
+  "science fiction": 878,
+  thriller: 53,
+  war: 10752,
+  western: 37,
 };
 
 const TV_GENRES: Record<string, number> = {
-  Action: 10759,
-  Adventure: 10759,
-  Animation: 16,
-  Comedy: 35,
-  Crime: 80,
-  Documentary: 99,
-  Drama: 18,
-  Family: 10751,
-  Fantasy: 10765,
-  History: 10768,
-  Horror: 9648,
-  Music: 10463,
-  Mystery: 9648,
-  Romance: 18,
-  "Science Fiction": 10765,
-  Thriller: 9648,
-  War: 10768,
-  Western: 37,
+  action: 10759,
+  adventure: 10759,
+  animation: 16,
+  comedy: 35,
+  crime: 80,
+  documentary: 99,
+  drama: 18,
+  family: 10751,
+  fantasy: 10765,
+  history: 10768,
+  horror: 9648,
+  music: 10463,
+  mystery: 9648,
+  romance: 18,
+  "science fiction": 10765,
+  thriller: 9648,
+  war: 10768,
+  western: 37,
 };
 
 const GENRE_NAMES: Record<number, string> = {
-  28: "Action",
   12: "Adventure",
+  14: "Fantasy",
   16: "Animation",
+  18: "Drama",
+  27: "Horror",
+  28: "Action",
   35: "Comedy",
+  36: "History",
+  37: "Western",
+  53: "Thriller",
   80: "Crime",
   99: "Documentary",
-  18: "Drama",
-  10751: "Family",
-  14: "Fantasy",
-  36: "History",
-  27: "Horror",
-  10402: "Music",
-  9648: "Mystery",
-  10749: "Romance",
   878: "Science Fiction",
-  10770: "TV Movie",
-  53: "Thriller",
+  9648: "Mystery",
+  10402: "Music",
+  10749: "Romance",
+  10751: "Family",
   10752: "War",
-  37: "Western",
   10759: "Action & Adventure",
   10765: "Sci-Fi & Fantasy",
   10768: "War & Politics",
-  10463: "Music",
 };
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -171,23 +218,6 @@ const LANGUAGE_CODES: Record<string, string> = {
   portuguese: "pt",
 };
 
-const COUNTRY_NAMES: Record<string, string> = {
-  US: "United States",
-  IN: "India",
-  KR: "South Korea",
-  JP: "Japan",
-  GB: "United Kingdom",
-  FR: "France",
-  DE: "Germany",
-  ES: "Spain",
-  IT: "Italy",
-  CN: "China",
-  TH: "Thailand",
-  TR: "Turkey",
-  CA: "Canada",
-  AU: "Australia",
-};
-
 const COUNTRY_CODES: Record<string, string> = {
   "united states": "US",
   usa: "US",
@@ -209,16 +239,46 @@ const COUNTRY_CODES: Record<string, string> = {
   australia: "AU",
 };
 
+const COUNTRY_NAMES: Record<string, string> = {
+  US: "United States",
+  IN: "India",
+  KR: "South Korea",
+  JP: "Japan",
+  GB: "United Kingdom",
+  FR: "France",
+  DE: "Germany",
+  ES: "Spain",
+  IT: "Italy",
+  CN: "China",
+  TH: "Thailand",
+  TR: "Turkey",
+  CA: "Canada",
+  AU: "Australia",
+};
+
+/* =========================================================
+   NORMALIZATION AND PROFILE ACCESS
+   ========================================================= */
+
 function normalize(value: string): string {
-  return value.toLowerCase().trim();
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function slug(value: string): string {
+  return normalize(value).replace(/\s+/g, "-");
 }
 
 function clamp(
   value: number,
-  min: number,
-  max: number,
+  minimum: number,
+  maximum: number,
 ): number {
-  return Math.min(max, Math.max(min, value));
+  return Math.min(maximum, Math.max(minimum, value));
 }
 
 function getTasteProfile(): TasteProfile | null {
@@ -231,22 +291,26 @@ function getTasteProfile(): TasteProfile | null {
 
     if (!raw) return null;
 
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+
+    const value = parsed as Record<string, unknown>;
 
     if (
-      parsed &&
-      typeof parsed === "object" &&
-      parsed.tasteProfile
+      value.tasteProfile &&
+      typeof value.tasteProfile === "object"
     ) {
-      return parsed.tasteProfile as TasteProfile;
+      return value.tasteProfile as TasteProfile;
     }
 
     if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof parsed.confidence === "number"
+      typeof value.confidence === "number" &&
+      value.preferences
     ) {
-      return parsed as TasteProfile;
+      return value as unknown as TasteProfile;
     }
 
     return null;
@@ -255,155 +319,281 @@ function getTasteProfile(): TasteProfile | null {
   }
 }
 
-function addSignal(
-  map: Map<string, TasteSignal>,
-  name: string,
-  score: number,
-  id?: number,
-): void {
-  const cleanName = name.trim();
+type Signal = {
+  name: string;
+  score: number;
+  id?: number;
+};
 
-  if (!cleanName || !Number.isFinite(score) || score <= 0) {
-    return;
-  }
-
-  const key = normalize(cleanName);
-  const existing = map.get(key);
-
-  if (existing) {
-    existing.score += score;
-
-    if (!existing.id && id) {
-      existing.id = id;
-    }
-
-    return;
-  }
-
-  map.set(key, {
-    name: cleanName,
-    score,
-    id,
-  });
+function getPreferenceSignals(
+  values: Record<string, number> | undefined,
+  limit: number,
+  minimumScore = 0,
+): Signal[] {
+  return Object.entries(values ?? {})
+    .filter(([name, score]) =>
+      name.trim().length > 0 &&
+      Number.isFinite(score) &&
+      score > minimumScore
+    )
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([name, score]) => ({
+      name,
+      score,
+    }));
 }
 
-function getProfileInterests(
-  profile: TasteProfile | null,
-): InterestData {
-  const genres = new Map<string, TasteSignal>();
-  const languages = new Map<string, TasteSignal>();
-  const countries = new Map<string, TasteSignal>();
-
-  if (!profile) {
-    return {
-      genres: [],
-      languages: [],
-      countries: [],
-    };
-  }
-
-  for (const [name, score] of Object.entries(
-    profile.preferences?.genres ?? {},
-  )) {
-    addSignal(genres, name, score);
-  }
-
-  for (const [name, score] of Object.entries(
-    profile.preferences?.languages ?? {},
-  )) {
-    addSignal(languages, name, score);
-  }
-
-  for (const [name, score] of Object.entries(
-    profile.preferences?.countries ?? {},
-  )) {
-    addSignal(countries, name, score);
-  }
-
-  for (const item of profile.topGenres ?? []) {
-    addSignal(
-      genres,
-      item.name,
-      item.score,
-      item.id,
-    );
-  }
-
-  for (const item of profile.topKeywords ?? []) {
-    void item;
-  }
-
-  return {
-    genres: [...genres.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8),
-    languages: [...languages.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5),
-    countries: [...countries.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5),
-  };
+function getTopSignals(
+  values: Array<{
+    name: string;
+    score: number;
+    id?: number;
+  }> | undefined,
+  limit: number,
+): Signal[] {
+  return (values ?? [])
+    .filter((item) =>
+      typeof item.name === "string" &&
+      item.name.trim().length > 0 &&
+      Number.isFinite(item.score) &&
+      item.score > 0
+    )
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((item) => ({
+      name: item.name,
+      score: item.score,
+      id: item.id,
+    }));
 }
 
-function enrichInterestsFromRecommendations(
-  interests: InterestData,
-  recommendations: RecommendationItem[],
-  type: ContentType,
-): InterestData {
-  const genres = new Map<string, TasteSignal>();
-  const languages = new Map<string, TasteSignal>();
-  const countries = new Map<string, TasteSignal>();
+function mergeSignals(
+  ...groups: Signal[][]
+): Signal[] {
+  const merged = new Map<string, Signal>();
 
-  for (const item of interests.genres) {
-    addSignal(genres, item.name, item.score, item.id);
-  }
+  for (const group of groups) {
+    for (const signal of group) {
+      const key = normalize(signal.name);
+      if (!key) continue;
 
-  for (const item of interests.languages) {
-    addSignal(languages, item.name, item.score);
-  }
+      const existing = merged.get(key);
 
-  for (const item of interests.countries) {
-    addSignal(countries, item.name, item.score);
-  }
-
-  recommendations.forEach((item, index) => {
-    if (item.mediaType !== type) return;
-
-    const weight = Math.max(
-      0.25,
-      1.5 - index * 0.035,
-    );
-
-    for (const genreId of item.genre_ids ?? []) {
-      const name = GENRE_NAMES[genreId];
-
-      if (name) {
-        addSignal(genres, name, weight, genreId);
+      if (existing) {
+        existing.score += signal.score;
+        existing.id ??= signal.id;
+      } else {
+        merged.set(key, { ...signal });
       }
     }
+  }
 
-    if (item.original_language) {
-      addSignal(
-        languages,
-        item.original_language.toLowerCase(),
-        weight,
-      );
-    }
+  return [...merged.values()].sort(
+    (a, b) => b.score - a.score,
+  );
+}
+
+function getProfileFingerprint(
+  profile: TasteProfile | null,
+): string {
+  if (!profile) return "cold-start";
+
+  return JSON.stringify({
+    confidence: profile.confidence,
+    preferences: profile.preferences,
+    summary: profile.summary,
+    analyzed: profile.analyzed,
   });
+}
+
+/* =========================================================
+   EXCLUSION AND ITEM NORMALIZATION
+   ========================================================= */
+
+function getExcludedIds(): Set<string> {
+  const excluded = new Set<string>();
+
+  try {
+    for (const item of getWatchHistory()) {
+      excluded.add(`${item.type}:${item.media_id}`);
+    }
+  } catch {
+    // History is optional.
+  }
+
+  try {
+    for (const item of getLocalWatchlist()) {
+      excluded.add(`${item.type}:${item.id}`);
+    }
+  } catch {
+    // Watchlist is optional.
+  }
+
+  return excluded;
+}
+
+function normalizeItem(
+  raw: RawItem,
+  type: ContentType,
+): RecommendationItem | null {
+  const id = Number(raw.id);
+
+  if (!Number.isFinite(id) || id <= 0) {
+    return null;
+  }
 
   return {
-    genres: [...genres.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8),
-    languages: [...languages.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5),
-    countries: [...countries.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5),
+    id,
+    mediaType: type,
+
+    title:
+      typeof raw.title === "string"
+        ? raw.title
+        : undefined,
+
+    name:
+      typeof raw.name === "string"
+        ? raw.name
+        : undefined,
+
+    poster_path:
+      typeof raw.poster_path === "string"
+        ? raw.poster_path
+        : null,
+
+    backdrop_path:
+      typeof raw.backdrop_path === "string"
+        ? raw.backdrop_path
+        : null,
+
+    vote_average: Number(raw.vote_average) || 0,
+    vote_count: Number(raw.vote_count) || 0,
+    popularity: Number(raw.popularity) || 0,
+
+    release_date:
+      typeof raw.release_date === "string"
+        ? raw.release_date
+        : undefined,
+
+    first_air_date:
+      typeof raw.first_air_date === "string"
+        ? raw.first_air_date
+        : undefined,
+
+    genre_ids: Array.isArray(raw.genre_ids)
+      ? raw.genre_ids.filter(
+          (value): value is number =>
+            typeof value === "number",
+        )
+      : [],
+
+    overview:
+      typeof raw.overview === "string"
+        ? raw.overview
+        : undefined,
+
+    original_language:
+      typeof raw.original_language === "string"
+        ? raw.original_language
+        : undefined,
   };
 }
+
+/* =========================================================
+   TMDB REQUEST LAYER
+   ========================================================= */
+
+async function tmdb<T>(
+  path: string,
+  params?: Record<string, string>,
+): Promise<T | null> {
+  if (!env.NEXT_PUBLIC_TMDB_ACCESS_TOKEN) {
+    return null;
+  }
+
+  const query = new URLSearchParams(params ?? {});
+  const queryString = query.toString();
+
+  const controller = new AbortController();
+
+  const timeout = window.setTimeout(
+    () => controller.abort(),
+    REQUEST_TIMEOUT,
+  );
+
+  try {
+    const response = await fetch(
+      `${BASE_URL}${path}${queryString ? `?${queryString}` : ""}`,
+      {
+        method: "GET",
+        cache: "force-cache",
+        signal: controller.signal,
+        headers: {
+          Authorization:
+            `Bearer ${env.NEXT_PUBLIC_TMDB_ACCESS_TOKEN}`,
+          accept: "application/json",
+        },
+      },
+    );
+
+    if (!response.ok) return null;
+
+    return await response.json() as T;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+async function resolveKeyword(
+  name: string,
+): Promise<number | null> {
+  const response = await tmdb<{
+    results?: RawItem[];
+  }>("/search/keyword", {
+    query: name,
+    page: "1",
+  });
+
+  const match = (response?.results ?? []).find(
+    (item) =>
+      typeof item.name === "string" &&
+      normalize(item.name) === normalize(name) &&
+      typeof item.id === "number",
+  );
+
+  return typeof match?.id === "number"
+    ? match.id
+    : null;
+}
+
+async function resolvePerson(
+  name: string,
+): Promise<number | null> {
+  const response = await tmdb<{
+    results?: RawItem[];
+  }>("/search/person", {
+    query: name,
+    page: "1",
+  });
+
+  const match = (response?.results ?? []).find(
+    (item) =>
+      typeof item.name === "string" &&
+      normalize(item.name) === normalize(name) &&
+      typeof item.id === "number",
+  );
+
+  return typeof match?.id === "number"
+    ? match.id
+    : null;
+}
+
+/* =========================================================
+   INTELLIGENT ROW CANDIDATE GENERATION
+   ========================================================= */
 
 function getGenreId(
   type: ContentType,
@@ -414,18 +604,11 @@ function getGenreId(
     return knownId;
   }
 
-  const genres =
-    type === "movie"
-      ? MOVIE_GENRES
-      : TV_GENRES;
+  const map = type === "movie"
+    ? MOVIE_GENRES
+    : TV_GENRES;
 
-  const normalized = normalize(name);
-
-  const match = Object.entries(genres).find(
-    ([genre]) => normalize(genre) === normalized,
-  );
-
-  return match ? match[1] : null;
+  return map[normalize(name)] ?? null;
 }
 
 function getLanguageCode(name: string): string | null {
@@ -448,244 +631,364 @@ function getCountryCode(name: string): string | null {
   return COUNTRY_CODES[normalized] ?? null;
 }
 
-function buildRowCandidates(
+function getEraRange(
+  era: string,
+): [string, string] | null {
+  const ranges: Record<string, [string, string]> = {
+    "2020s": ["2020-01-01", "2029-12-31"],
+    "2010s": ["2010-01-01", "2019-12-31"],
+    "2000s": ["2000-01-01", "2009-12-31"],
+    "1990s": ["1990-01-01", "1999-12-31"],
+    "1980s": ["1980-01-01", "1989-12-31"],
+    "1970s": ["1970-01-01", "1979-12-31"],
+    "before 1970": ["1880-01-01", "1969-12-31"],
+  };
+
+  return ranges[normalize(era)] ?? null;
+}
+
+function makeCandidate(
+  id: string,
+  title: string,
+  reason: string,
+  family: RowFamily,
+  affinity: number,
+  params: Record<string, string>,
+  specificity = 1,
+): RowCandidate {
+  return {
+    id,
+    title,
+    reason,
+    family,
+    affinity,
+    params,
+    specificity,
+  };
+}
+
+function buildCandidates(
   type: ContentType,
-  interests: InterestData,
+  profile: TasteProfile | null,
+  recommendations: RecommendationItem[],
 ): RowCandidate[] {
-  const rows: RowCandidate[] = [];
+  if (!profile) return [];
+
+  const preferences = profile.preferences;
+
+  const genres = mergeSignals(
+    getPreferenceSignals(preferences.genres, 8),
+    getTopSignals(profile.topGenres, 8),
+  );
+
+  const keywords = mergeSignals(
+    getPreferenceSignals(preferences.keywords, 8),
+    getTopSignals(profile.topKeywords, 8),
+  );
+
+  const directors = mergeSignals(
+    getPreferenceSignals(preferences.directors, 5),
+    getTopSignals(profile.topDirectors, 5),
+  );
+
+  const actors = mergeSignals(
+    getPreferenceSignals(preferences.actors, 6),
+    getTopSignals(profile.topActors, 6),
+  );
+
+  const languages = getPreferenceSignals(
+    preferences.languages,
+    5,
+  );
+
+  const countries = getPreferenceSignals(
+    preferences.countries,
+    5,
+  );
+
+  const eras = getPreferenceSignals(
+    preferences.eras,
+    4,
+  );
+
+  const candidates: RowCandidate[] = [];
   const seen = new Set<string>();
 
   const add = (candidate: RowCandidate) => {
-    if (seen.has(candidate.id)) return;
+    if (
+      !Number.isFinite(candidate.affinity) ||
+      candidate.affinity <= 0 ||
+      seen.has(candidate.id)
+    ) {
+      return;
+    }
 
     seen.add(candidate.id);
-    rows.push(candidate);
+    candidates.push(candidate);
   };
 
-  for (const genre of interests.genres) {
-    const id = getGenreId(
-      type,
-      genre.name,
-      genre.id,
-    );
+  /* Genre interests */
+
+  for (const genre of genres.slice(0, 5)) {
+    const id = getGenreId(type, genre.name, genre.id);
 
     if (!id) continue;
 
-    add({
-      id: `personalized-genre-${id}`,
-      title: `More ${genre.name}`,
-      reason: `Based on your interest in ${genre.name.toLowerCase()}.`,
-      family: "genre",
-      affinity: genre.score,
-      params: {
-        with_genres: String(id),
-      },
-    });
+    add(makeCandidate(
+      `genre-${id}`,
+      `More ${genre.name}`,
+      `Selected from your established interest in ${genre.name.toLowerCase()}.`,
+      "genre",
+      genre.score * 1.0,
+      { with_genres: String(id) },
+      1,
+    ));
   }
 
-  for (const language of interests.languages) {
+  /* Specific themes and story concepts */
+
+  for (const keyword of keywords.slice(0, 4)) {
+    add(makeCandidate(
+      `theme-${slug(keyword.name)}`,
+      `Stories involving ${keyword.name}`,
+      `A recurring story element in titles that match your taste.`,
+      "theme",
+      keyword.score * 1.12,
+      {},
+      1.25,
+    ));
+  }
+
+  /* Directors */
+
+  for (const director of directors.slice(0, 3)) {
+    add(makeCandidate(
+      `director-${slug(director.name)}`,
+      `More from ${director.name}`,
+      `Based on your interest in this filmmaker's work.`,
+      "people",
+      director.score * 1.12,
+      {},
+      1.2,
+    ));
+  }
+
+  /* Actors */
+
+  for (const actor of actors.slice(0, 3)) {
+    add(makeCandidate(
+      `actor-${slug(actor.name)}`,
+      `Featuring ${actor.name}`,
+      `Selected from your viewing interest in this performer.`,
+      "people",
+      actor.score * 0.92,
+      {},
+      1.05,
+    ));
+  }
+
+  /* Language preferences */
+
+  for (const language of languages.slice(0, 3)) {
     const code = getLanguageCode(language.name);
 
     if (!code) continue;
 
-    const displayName =
-      LANGUAGE_NAMES[code] ?? language.name;
+    const name = LANGUAGE_NAMES[code] ?? language.name;
 
-    add({
-      id: `personalized-language-${code}`,
-      title:
-        code === "hi"
-          ? "Hindi Cinema"
-          : `${displayName} Language Picks`,
-      reason: "Selected from your language preferences.",
-      family: "language",
-      affinity: language.score,
-      params: {
-        with_original_language: code,
-      },
-    });
+    add(makeCandidate(
+      `language-${code}`,
+      `${name} Stories`,
+      `More titles in a language you frequently watch.`,
+      "language",
+      language.score * 0.78,
+      { with_original_language: code },
+      0.85,
+    ));
   }
 
-  for (const country of interests.countries) {
+  /* Country preferences */
+
+  for (const country of countries.slice(0, 2)) {
     const code = getCountryCode(country.name);
 
     if (!code) continue;
 
-    const displayName =
-      COUNTRY_NAMES[code] ?? country.name;
+    const name = COUNTRY_NAMES[code] ?? country.name;
 
-    add({
-      id: `personalized-country-${code}`,
-      title: `${displayName} Cinema`,
-      reason: "More titles from a country you watch.",
-      family: "country",
-      affinity: country.score,
-      params: {
-        with_origin_country: code,
+    add(makeCandidate(
+      `country-${code}`,
+      `${name} Cinema`,
+      `More titles connected to a country represented in your viewing taste.`,
+      "country",
+      country.score * 0.72,
+      { with_origin_country: code },
+      0.8,
+    ));
+  }
+
+  /* Era preferences */
+
+  const datePrefix = type === "movie"
+    ? "primary_release_date"
+    : "first_air_date";
+
+  for (const era of eras.slice(0, 2)) {
+    const range = getEraRange(era.name);
+
+    if (!range) continue;
+
+    add(makeCandidate(
+      `era-${slug(era.name)}`,
+      `More from the ${era.name}`,
+      `Your viewing patterns show an interest in this period.`,
+      "era",
+      era.score * 0.78,
+      {
+        [`${datePrefix}.gte`]: range[0],
+        [`${datePrefix}.lte`]: range[1],
       },
-    });
+      0.9,
+    ));
   }
 
-  const genres = rows.filter((row) => row.family === "genre");
-  const languages = rows.filter((row) => row.family === "language");
-  const countries = rows.filter((row) => row.family === "country");
+  /* Recent releases matching the strongest established genre */
 
-  const selected: RowCandidate[] = [
-    ...genres.slice(0, 4),
-    ...languages.slice(0, 3),
-    ...countries.slice(0, 2),
-  ];
-
-  return selected
-    .sort((a, b) => b.affinity - a.affinity)
-    .slice(0, MAX_ROWS);
-}
-
-function getHistoryIds(): Set<string> {
-  const ids = new Set<string>();
-
-  try {
-    for (const item of getWatchHistory()) {
-      ids.add(`${item.type}:${item.media_id}`);
-    }
-  } catch {
-    // History is optional.
-  }
-
-  try {
-    for (const item of getLocalWatchlist()) {
-      ids.add(`${item.type}:${item.id}`);
-    }
-  } catch {
-    // Watchlist is optional.
-  }
-
-  return ids;
-}
-
-function getRawTitle(
-  item: RawItem,
-  type: ContentType,
-): RecommendationItem | null {
-  const id = Number(item.id);
-
-  if (!Number.isFinite(id) || id <= 0) {
-    return null;
-  }
-
-  return {
-    id,
-    mediaType: type,
-    title:
-      typeof item.title === "string"
-        ? item.title
-        : undefined,
-    name:
-      typeof item.name === "string"
-        ? item.name
-        : undefined,
-    poster_path:
-      typeof item.poster_path === "string"
-        ? item.poster_path
-        : null,
-    backdrop_path:
-      typeof item.backdrop_path === "string"
-        ? item.backdrop_path
-        : null,
-    vote_average: Number(item.vote_average) || 0,
-    vote_count: Number(item.vote_count) || 0,
-    popularity: Number(item.popularity) || 0,
-    release_date:
-      typeof item.release_date === "string"
-        ? item.release_date
-        : undefined,
-    first_air_date:
-      typeof item.first_air_date === "string"
-        ? item.first_air_date
-        : undefined,
-    genre_ids: Array.isArray(item.genre_ids)
-      ? item.genre_ids.filter(
-          (value): value is number =>
-            typeof value === "number",
-        )
-      : [],
-    overview:
-      typeof item.overview === "string"
-        ? item.overview
-        : undefined,
-    original_language:
-      typeof item.original_language === "string"
-        ? item.original_language
-        : undefined,
-  };
-}
-
-async function request<T>(
-  path: string,
-): Promise<T | null> {
-  const controller = new AbortController();
-
-  const timeout = window.setTimeout(
-    () => controller.abort(),
-    REQUEST_TIMEOUT,
+  const strongestGenre = genres.find(
+    (genre) => getGenreId(type, genre.name, genre.id) !== null,
   );
 
-  try {
-    const response = await fetch(
-      `${BASE_URL}${path}`,
-      {
-        method: "GET",
-        cache: "force-cache",
-        signal: controller.signal,
-        headers: {
-          Authorization:
-            `Bearer ${env.NEXT_PUBLIC_TMDB_ACCESS_TOKEN}`,
-          accept: "application/json",
-        },
-      },
+  if (strongestGenre) {
+    const genreId = getGenreId(
+      type,
+      strongestGenre.name,
+      strongestGenre.id,
     );
 
-    if (!response.ok) return null;
+    if (genreId) {
+      const year = new Date().getFullYear();
 
-    return (await response.json()) as T;
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timeout);
+      add(makeCandidate(
+        "fresh-matching-taste",
+        "New releases in your kind of stories",
+        "Recent releases filtered around one of your strongest established interests.",
+        "fresh",
+        strongestGenre.score * 0.9,
+        {
+          with_genres: String(genreId),
+          [`${datePrefix}.gte`]: `${year - 1}-01-01`,
+          [`${datePrefix}.lte`]: `${year + 1}-12-31`,
+        },
+        0.95,
+      ));
+    }
   }
+
+  /* Recommendation-led discovery.
+     These candidates use the recommendation engine's own results
+     to find a useful adjacent shelf without fabricating a taste. */
+
+  const recommendationGenres = new Map<number, number>();
+
+  recommendations.forEach((item, index) => {
+    if (item.mediaType !== type) return;
+
+    const weight = Math.max(0.15, 1 - index * 0.025);
+
+    for (const genreId of item.genre_ids ?? []) {
+      recommendationGenres.set(
+        genreId,
+        (recommendationGenres.get(genreId) ?? 0) + weight,
+      );
+    }
+  });
+
+  const existingGenreIds = new Set(
+    candidates
+      .filter((candidate) => candidate.family === "genre")
+      .map((candidate) => Number(candidate.params.with_genres)),
+  );
+
+  const adjacentGenres = [...recommendationGenres.entries()]
+    .filter(([id]) => !existingGenreIds.has(id))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2);
+
+  for (const [genreId, score] of adjacentGenres) {
+    const name = GENRE_NAMES[genreId];
+
+    if (!name) continue;
+
+    add(makeCandidate(
+      `adjacent-${genreId}`,
+      `A little beyond your usual ${name.toLowerCase()} picks`,
+      "A measured discovery shelf drawn from titles already ranked by your recommendation engine.",
+      "discovery",
+      score * 0.42,
+      { with_genres: String(genreId) },
+      0.65,
+    ));
+  }
+
+  return candidates
+    .sort((a, b) => b.affinity - a.affinity)
+    .slice(0, MAX_CANDIDATES);
 }
 
-function qualityScore(
-  item: RecommendationItem,
-): number {
-  const rating = clamp(
-    item.vote_average ?? 0,
-    0,
-    10,
-  );
+/* =========================================================
+   CANDIDATE RESOLUTION AND RETRIEVAL
+   ========================================================= */
 
-  const votes = Math.max(
-    0,
-    item.vote_count ?? 0,
-  );
+async function resolveCandidate(
+  candidate: RowCandidate,
+): Promise<RowCandidate | null> {
+  if (candidate.id.startsWith("theme-")) {
+    const name = candidate.title.replace(
+      "Stories involving ",
+      "",
+    );
 
-  const popularity = Math.max(
-    0,
-    item.popularity ?? 0,
-  );
+    const id = await resolveKeyword(name);
 
-  return (
-    rating * 1.2 +
-    Math.log10(votes + 1) * 1.1 +
-    Math.log10(popularity + 1) * 0.8
-  );
+    if (!id) return null;
+
+    return {
+      ...candidate,
+      params: { with_keywords: String(id) },
+    };
+  }
+
+  if (
+    candidate.id.startsWith("director-") ||
+    candidate.id.startsWith("actor-")
+  ) {
+    const name = candidate.title
+      .replace("More from ", "")
+      .replace("Featuring ", "");
+
+    const id = await resolvePerson(name);
+
+    if (!id) return null;
+
+    return {
+      ...candidate,
+      params: candidate.id.startsWith("director-")
+        ? { with_crew: String(id) }
+        : { with_people: String(id) },
+    };
+  }
+
+  return candidate;
 }
 
-async function fetchRowItems(
+async function fetchCandidateItems(
   type: ContentType,
   candidate: RowCandidate,
 ): Promise<RecommendationItem[]> {
-  const params = new URLSearchParams({
+  const response = await tmdb<{
+    results?: RawItem[];
+  }>(`/discover/${type}`, {
+    language: "en-US",
     include_adult: "false",
     sort_by: "popularity.desc",
     "vote_count.gte": "15",
@@ -693,141 +996,255 @@ async function fetchRowItems(
     ...candidate.params,
   });
 
-  const response = await request<{
-    results?: RawItem[];
-  }>(
-    `/discover/${type}?${params.toString()}`,
-  );
-
   return (response?.results ?? [])
-    .map((item) => getRawTitle(item, type))
+    .map((item) => normalizeItem(item, type))
     .filter(
       (item): item is RecommendationItem =>
         item !== null,
     );
 }
 
-function makeFingerprint(
-  type: ContentType,
-  interests: InterestData,
-  recommendations: RecommendationItem[],
-): string {
-  return JSON.stringify({
-    type,
-    genres: interests.genres,
-    languages: interests.languages,
-    countries: interests.countries,
-    recommendationIds: recommendations
-      .slice(0, 30)
-      .map((item) => `${item.mediaType}:${item.id}`),
-  });
+/* =========================================================
+   RANKING AND HOMEPAGE COMPOSITION
+   ========================================================= */
+
+function qualityScore(item: RecommendationItem): number {
+  const rating = clamp(item.vote_average ?? 0, 0, 10);
+  const votes = Math.max(0, item.vote_count ?? 0);
+  const popularity = Math.max(0, item.popularity ?? 0);
+
+  return (
+    rating * 1.15 +
+    Math.log10(votes + 1) * 1.0 +
+    Math.log10(popularity + 1) * 0.65
+  );
 }
 
-function createFallbackCandidate(): RowCandidate {
-  return {
-    id: "personalized-discovery",
-    title: "Discover Something New",
-    reason: "A selection to help expand your interests.",
-    family: "discovery",
-    affinity: 0,
-    params: {},
-  };
-}
-
-async function buildRows(
-  type: ContentType,
-  candidates: RowCandidate[],
+function buildRecommendationRanks(
   recommendations: RecommendationItem[],
-): Promise<HomepageRow[]> {
-  const personalizedRank = new Map<string, number>();
+): Map<string, number> {
+  const ranks = new Map<string, number>();
 
   recommendations.forEach((item, index) => {
-    personalizedRank.set(
+    ranks.set(
       `${item.mediaType}:${item.id}`,
       index,
     );
   });
 
-  const excluded = getHistoryIds();
-  const usedAcrossPage = new Set<string>();
+  return ranks;
+}
 
-  // Fetch at most three personalized shelves simultaneously.
-  const fetchedRows: Array<{
+function rankCandidateItems(
+  items: RecommendationItem[],
+  candidate: RowCandidate,
+  recommendationRanks: Map<string, number>,
+  excluded: Set<string>,
+  used: Set<string>,
+): RecommendationItem[] {
+  return items
+    .filter((item) => {
+      const key = `${item.mediaType}:${item.id}`;
+
+      return (
+        !excluded.has(key) &&
+        !used.has(key)
+      );
+    })
+    .map((item) => {
+      const key = `${item.mediaType}:${item.id}`;
+      const learnedRank = recommendationRanks.get(key);
+
+      const learnedScore = learnedRank === undefined
+        ? 0
+        : Math.max(0, 45 - learnedRank * 1.15);
+
+      const freshnessDate =
+        item.release_date ??
+        item.first_air_date;
+
+      let freshnessScore = 0;
+
+      if (freshnessDate) {
+        const age = Date.now() -
+          new Date(freshnessDate).getTime();
+
+        if (Number.isFinite(age) && age >= 0) {
+          freshnessScore =
+            Math.max(0, 8 - age / 86_400_000 / 45);
+        }
+      }
+
+      const score =
+        qualityScore(item) +
+        learnedScore +
+        freshnessScore * candidate.specificity;
+
+      return { item, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.item);
+}
+
+function chooseCandidateOrder(
+  candidates: RowCandidate[],
+): RowCandidate[] {
+  const familyCounts = new Map<RowFamily, number>();
+
+  const remaining = [...candidates].sort(
+    (a, b) => b.affinity - a.affinity,
+  );
+
+  const selected: RowCandidate[] = [];
+
+  while (
+    remaining.length > 0 &&
+    selected.length < MAX_ROWS
+  ) {
+    let bestIndex = -1;
+    let bestScore = Number.NEGATIVE_INFINITY;
+
+    for (let index = 0; index < remaining.length; index++) {
+      const candidate = remaining[index];
+      const familyCount =
+        familyCounts.get(candidate.family) ?? 0;
+
+      const repetitionPenalty = familyCount * 0.24;
+      const score = candidate.affinity /
+        (1 + repetitionPenalty);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestIndex = index;
+      }
+    }
+
+    if (bestIndex < 0) break;
+
+    const [chosen] = remaining.splice(bestIndex, 1);
+
+    selected.push(chosen);
+
+    familyCounts.set(
+      chosen.family,
+      (familyCounts.get(chosen.family) ?? 0) + 1,
+    );
+  }
+
+  return selected;
+}
+
+async function buildHomepageRows(
+  type: ContentType,
+  candidates: RowCandidate[],
+  recommendations: RecommendationItem[],
+): Promise<HomepageRow[]> {
+  if (candidates.length === 0) return [];
+
+  const recommendationRanks =
+    buildRecommendationRanks(recommendations);
+
+  const excluded = getExcludedIds();
+  const selectedCandidates =
+    chooseCandidateOrder(candidates);
+
+  const resolved: Array<RowCandidate | null> =
+    new Array(selectedCandidates.length);
+
+  let resolveIndex = 0;
+
+  const resolveWorker = async () => {
+    while (true) {
+      const index = resolveIndex++;
+
+      if (index >= selectedCandidates.length) {
+        return;
+      }
+
+      resolved[index] = await resolveCandidate(
+        selectedCandidates[index],
+      );
+    }
+  };
+
+  await Promise.all(
+    Array.from(
+      {
+        length: Math.min(
+          MAX_PARALLEL_REQUESTS,
+          selectedCandidates.length,
+        ),
+      },
+      () => resolveWorker(),
+    ),
+  );
+
+  const validCandidates = resolved.filter(
+    (candidate): candidate is RowCandidate =>
+      candidate !== null,
+  );
+
+  const fetched: Array<{
     candidate: RowCandidate;
     items: RecommendationItem[];
-  }> = new Array(candidates.length);
+  } | null> = new Array(validCandidates.length);
 
-  let nextIndex = 0;
+  let fetchIndex = 0;
 
-  const worker = async (): Promise<void> => {
+  const fetchWorker = async () => {
     while (true) {
-      const index = nextIndex++;
+      const index = fetchIndex++;
 
-      if (index >= candidates.length) return;
+      if (index >= validCandidates.length) {
+        return;
+      }
 
-      const candidate = candidates[index];
+      const candidate = validCandidates[index];
 
-      fetchedRows[index] = {
+      fetched[index] = {
         candidate,
-        items: await fetchRowItems(type, candidate),
+        items: await fetchCandidateItems(type, candidate),
       };
     }
   };
 
-  const workerCount = Math.min(3, candidates.length);
-
   await Promise.all(
-    Array.from({ length: workerCount }, () => worker()),
+    Array.from(
+      {
+        length: Math.min(
+          MAX_PARALLEL_REQUESTS,
+          validCandidates.length,
+        ),
+      },
+      () => fetchWorker(),
+    ),
   );
 
+  const used = new Set<string>();
   const rows: HomepageRow[] = [];
 
-  for (const result of fetchedRows) {
+  for (const result of fetched) {
     if (!result) continue;
 
-    const ranked = result.items
-      .filter(
-        (item) =>
-          !excluded.has(`${item.mediaType}:${item.id}`),
-      )
-      .map((item) => {
-        const key = `${item.mediaType}:${item.id}`;
-        const learnedRank = personalizedRank.get(key);
+    const ranked = rankCandidateItems(
+      result.items,
+      result.candidate,
+      recommendationRanks,
+      excluded,
+      used,
+    );
 
-        const algorithmScore =
-          learnedRank === undefined
-            ? 0
-            : Math.max(0, 60 - learnedRank * 1.5);
+    const selected = ranked.slice(
+      0,
+      MAX_ITEMS_PER_ROW,
+    );
 
-        return {
-          item,
-          score:
-            algorithmScore +
-            qualityScore(item) +
-            result.candidate.affinity * 0.08,
-        };
-      })
-      .sort((a, b) => b.score - a.score);
-
-    const selected: RecommendationItem[] = [];
-    const selectedKeys: string[] = [];
-
-    for (const entry of ranked) {
-      const key = `${entry.item.mediaType}:${entry.item.id}`;
-
-      if (usedAcrossPage.has(key)) continue;
-
-      selected.push(entry.item);
-      selectedKeys.push(key);
-
-      if (selected.length >= ROW_SIZE) break;
+    if (selected.length < MIN_ITEMS_PER_ROW) {
+      continue;
     }
 
-    // Only reserve titles after the row passes validation.
-    if (selected.length < 4) continue;
-
-    for (const key of selectedKeys) {
-      usedAcrossPage.add(key);
+    for (const item of selected) {
+      used.add(`${item.mediaType}:${item.id}`);
     }
 
     rows.push({
@@ -840,28 +1257,29 @@ async function buildRows(
     });
   }
 
-  const familyOrder = {
-    genre: 0,
-    language: 1,
-    country: 2,
-    discovery: 3,
-  };
-
-  rows.sort((a, b) => {
-    if (familyOrder[a.family] !== familyOrder[b.family]) {
-      return familyOrder[a.family] - familyOrder[b.family];
-    }
-
-    return b.affinity - a.affinity;
-  });
-
-  return rows;
+  return rows
+    .sort((a, b) => b.affinity - a.affinity)
+    .slice(0, MAX_ROWS);
 }
 
-/**
- * Generates personalized homepage shelves.
- * Reuses the supplied recommendation pool when available.
- */
+/* =========================================================
+   GENERATION CACHE AND PUBLIC GENERATOR
+   ========================================================= */
+
+function makeGenerationKey(
+  type: ContentType,
+  profile: TasteProfile | null,
+  recommendations: RecommendationItem[],
+): string {
+  return JSON.stringify({
+    type,
+    profile: getProfileFingerprint(profile),
+    recommendations: recommendations
+      .slice(0, 36)
+      .map((item) => `${item.mediaType}:${item.id}`),
+  });
+}
+
 export async function generateHomepageRows(
   type: ContentType,
   suppliedRecommendations?: RecommendationItem[],
@@ -876,180 +1294,76 @@ export async function generateHomepageRows(
       profile,
     );
 
-  const profileInterests =
-    getProfileInterests(profile);
-
-  const interests =
-    enrichInterestsFromRecommendations(
-      profileInterests,
-      recommendations,
-      type,
-    );
-
-  let candidates = buildRowCandidates(
+  const key = makeGenerationKey(
     type,
-    interests,
-  );
-
-  if (candidates.length === 0) {
-    candidates = [createFallbackCandidate()];
-  }
-
-  const key = makeFingerprint(
-    type,
-    interests,
+    profile,
     recommendations,
   );
 
-  const cached = cache.get(key);
+  const cached = generationCache.get(key);
 
   if (cached && cached.expiresAt > Date.now()) {
     return cached.rows;
   }
 
-  const existing = inFlight.get(key);
+  const existing = generationInFlight.get(key);
 
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
 
-  const job = buildRows(
-    type,
-    candidates,
-    recommendations,
-  ).then((rows) => {
+  const job = (async () => {
+    const candidates = buildCandidates(
+      type,
+      profile,
+      recommendations,
+    );
+
+    const rows = await buildHomepageRows(
+      type,
+      candidates,
+      recommendations,
+    );
+
     if (rows.length > 0) {
-      cache.set(key, {
-        expiresAt: Date.now() + CACHE_TTL,
+      generationCache.set(key, {
+        expiresAt: Date.now() + GENERATION_CACHE_TTL,
         rows,
       });
     }
 
     return rows;
-  });
+  })();
 
-  inFlight.set(key, job);
+  generationInFlight.set(key, job);
 
   try {
     return await job;
   } finally {
-    if (inFlight.get(key) === job) {
-      inFlight.delete(key);
+    if (generationInFlight.get(key) === job) {
+      generationInFlight.delete(key);
     }
   }
 }
 
 export function clearHomepageGenerationCache(): void {
-  cache.clear();
+  generationCache.clear();
 }
 
-export type HomepageRecommendationSnapshot = {
-  eligible: boolean;
-  forYou: RecommendationItem[];
-  rows: HomepageRow[];
-};
+/* =========================================================
+   PROFILE-SCOPED SNAPSHOT STORAGE
+   ========================================================= */
 
-type HomepageRecommendationListener = (
-  snapshot: HomepageRecommendationSnapshot,
-) => void;
-
-type HomepageRecommendationCacheEntry = {
-  expiresAt: number;
-  snapshot: HomepageRecommendationSnapshot;
-};
-
-type PersistedHomepageEntry =
-  HomepageRecommendationCacheEntry & {
-    key: string;
-  };
-
-const HOMEPAGE_RECOMMENDATION_TTL = 5 * 60 * 1000;
-const HOMEPAGE_STORAGE_KEY =
-  "ryuflix_homepage_recommendations_v3";
-
-const HOMEPAGE_DB_NAME =
-  "ryuflix-homepage-recommendations";
-
-const HOMEPAGE_DB_VERSION = 1;
-const HOMEPAGE_DB_STORE = "snapshots";
-
-const homepageRecommendationCache = new Map<
-  string,
-  HomepageRecommendationCacheEntry
->();
-
-const homepageRecommendationInFlight = new Map<
-  string,
-  Promise<void>
->();
-
-const homepageRecommendationListeners = new Map<
-  string,
-  Set<HomepageRecommendationListener>
->();
-
-let homepageDatabasePromise:
-  | Promise<IDBDatabase | null>
-  | null = null;
-
-function getHomepageCacheKey(type: ContentType): string {
-  return `${getProfileStorageKey(HOMEPAGE_STORAGE_KEY)}:${type}`;
+function getSnapshotKey(type: ContentType): string {
+  return `${getProfileStorageKey(SNAPSHOT_BASE_KEY)}:${type}`;
 }
 
-function openHomepageDatabase(): Promise<IDBDatabase | null> {
-  if (homepageDatabasePromise) return homepageDatabasePromise;
-
-  homepageDatabasePromise = new Promise((resolve) => {
-    if (typeof indexedDB === "undefined") {
-      resolve(null);
-      return;
-    }
-
-    try {
-      const request = indexedDB.open(
-        HOMEPAGE_DB_NAME,
-        HOMEPAGE_DB_VERSION,
-      );
-
-      request.onupgradeneeded = () => {
-        const database = request.result;
-
-        if (!database.objectStoreNames.contains(HOMEPAGE_DB_STORE)) {
-          database.createObjectStore(HOMEPAGE_DB_STORE, {
-            keyPath: "key",
-          });
-        }
-      };
-
-      request.onsuccess = () => {
-        const database = request.result;
-
-        database.onversionchange = () => {
-          database.close();
-          homepageDatabasePromise = null;
-        };
-
-        resolve(database);
-      };
-
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-
-  return homepageDatabasePromise;
-}
-
-function isValidHomepageEntry(
+function isSnapshotEntry(
   value: unknown,
-): value is HomepageRecommendationCacheEntry {
-  if (!value || typeof value !== "object") return false;
+): value is SnapshotEntry {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
 
-  const entry =
-    value as Partial<HomepageRecommendationCacheEntry>;
-
+  const entry = value as Partial<SnapshotEntry>;
   const snapshot = entry.snapshot as
     | Partial<HomepageRecommendationSnapshot>
     | undefined;
@@ -1063,48 +1377,93 @@ function isValidHomepageEntry(
   );
 }
 
-function readLocalHomepageSnapshot(
+function openDatabase(): Promise<IDBDatabase | null> {
+  if (databasePromise) return databasePromise;
+
+  databasePromise = new Promise((resolve) => {
+    if (typeof indexedDB === "undefined") {
+      resolve(null);
+      return;
+    }
+
+    try {
+      const request = indexedDB.open(
+        DB_NAME,
+        DB_VERSION,
+      );
+
+      request.onupgradeneeded = () => {
+        const database = request.result;
+
+        if (!database.objectStoreNames.contains(DB_STORE)) {
+          database.createObjectStore(DB_STORE, {
+            keyPath: "key",
+          });
+        }
+      };
+
+      request.onsuccess = () => {
+        const database = request.result;
+
+        database.onversionchange = () => {
+          database.close();
+          databasePromise = null;
+        };
+
+        resolve(database);
+      };
+
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+
+  return databasePromise;
+}
+
+function readLocalSnapshot(
   key: string,
-): HomepageRecommendationCacheEntry | null {
+): SnapshotEntry | null {
   if (typeof window === "undefined") return null;
 
   try {
     const raw = window.localStorage.getItem(key);
+
     if (!raw) return null;
 
     const parsed: unknown = JSON.parse(raw);
 
-    return isValidHomepageEntry(parsed) ? parsed : null;
-  } catch (error) {
-    console.warn(
-      "[RyuFlixx] Could not read local homepage cache:",
-      error,
-    );
-
+    return isSnapshotEntry(parsed)
+      ? parsed
+      : null;
+  } catch {
     return null;
   }
 }
 
-async function readIndexedDbHomepageSnapshot(
+async function readDatabaseSnapshot(
   key: string,
-): Promise<HomepageRecommendationCacheEntry | null> {
+): Promise<SnapshotEntry | null> {
   try {
-    const database = await openHomepageDatabase();
+    const database = await openDatabase();
+
     if (!database) return null;
 
     return await new Promise((resolve) => {
       const transaction = database.transaction(
-        HOMEPAGE_DB_STORE,
+        DB_STORE,
         "readonly",
       );
 
       const request = transaction
-        .objectStore(HOMEPAGE_DB_STORE)
+        .objectStore(DB_STORE)
         .get(key);
 
       request.onsuccess = () => {
         const result = request.result as
-          | PersistedHomepageEntry
+          | PersistedSnapshot
           | undefined;
 
         if (!result) {
@@ -1112,13 +1471,15 @@ async function readIndexedDbHomepageSnapshot(
           return;
         }
 
-        const entry: HomepageRecommendationCacheEntry = {
+        const entry: SnapshotEntry = {
           expiresAt: result.expiresAt,
           snapshot: result.snapshot,
         };
 
         resolve(
-          isValidHomepageEntry(entry) ? entry : null,
+          isSnapshotEntry(entry)
+            ? entry
+            : null,
         );
       };
 
@@ -1130,143 +1491,130 @@ async function readIndexedDbHomepageSnapshot(
   }
 }
 
-/**
- * Restore memory first, then localStorage, then IndexedDB.
- * Expired snapshots are deliberately accepted as stale content.
- */
-async function getHomepageSnapshot(
+async function getSnapshot(
   type: ContentType,
-): Promise<HomepageRecommendationCacheEntry | null> {
-  const key = getHomepageCacheKey(type);
+): Promise<SnapshotEntry | null> {
+  const key = getSnapshotKey(type);
 
-  const memoryCached = homepageRecommendationCache.get(key);
+  const memory = snapshotCache.get(key);
 
-  if (memoryCached) return memoryCached;
+  if (memory) return memory;
 
-  const localCached = readLocalHomepageSnapshot(key);
+  const local = readLocalSnapshot(key);
 
-  if (localCached) {
-    homepageRecommendationCache.set(key, localCached);
-    return localCached;
+  if (local) {
+    snapshotCache.set(key, local);
+    return local;
   }
 
-  const indexedDbCached =
-    await readIndexedDbHomepageSnapshot(key);
+  const database = await readDatabaseSnapshot(key);
 
-  if (indexedDbCached) {
-    homepageRecommendationCache.set(key, indexedDbCached);
+  if (database) {
+    snapshotCache.set(key, database);
 
-    // Repair the faster localStorage copy when possible.
     try {
-      if (typeof window !== "undefined") {
-        window.localStorage.setItem(
-          key,
-          JSON.stringify(indexedDbCached),
-        );
-      }
+      window.localStorage.setItem(
+        key,
+        JSON.stringify(database),
+      );
     } catch {
-      // IndexedDB remains the durable copy.
+      // IndexedDB remains available.
     }
   }
 
-  return indexedDbCached;
+  return database;
 }
 
-async function persistHomepageSnapshot(
+async function persistSnapshot(
   key: string,
-  entry: HomepageRecommendationCacheEntry,
+  entry: SnapshotEntry,
 ): Promise<void> {
-  const serialized = JSON.stringify(entry);
-
-  // Fast restore path.
   try {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(key, serialized);
-    }
-  } catch (error) {
-    console.warn(
-      "[RyuFlixx] localStorage homepage cache write failed; using IndexedDB:",
-      error,
+    window.localStorage.setItem(
+      key,
+      JSON.stringify(entry),
     );
+  } catch {
+    // IndexedDB is the durable fallback.
   }
 
-  // Durable backup, including when localStorage is full.
   try {
-    const database = await openHomepageDatabase();
+    const database = await openDatabase();
+
     if (!database) return;
 
     await new Promise<void>((resolve) => {
       const transaction = database.transaction(
-        HOMEPAGE_DB_STORE,
+        DB_STORE,
         "readwrite",
       );
 
-      const record: PersistedHomepageEntry = {
+      const record: PersistedSnapshot = {
         key,
         expiresAt: entry.expiresAt,
         snapshot: entry.snapshot,
       };
 
-      transaction.objectStore(HOMEPAGE_DB_STORE).put(record);
+      transaction.objectStore(DB_STORE).put(record);
 
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => resolve();
       transaction.onabort = () => resolve();
     });
-  } catch (error) {
-    console.warn(
-      "[RyuFlixx] IndexedDB homepage cache write failed:",
-      error,
-    );
+  } catch {
+    // Keep the in-memory and localStorage copies.
   }
 }
 
-async function publishHomepageRecommendations(
+async function publishSnapshot(
   type: ContentType,
   snapshot: HomepageRecommendationSnapshot,
 ): Promise<void> {
-  const key = getHomepageCacheKey(type);
+  const key = getSnapshotKey(type);
 
-  const entry: HomepageRecommendationCacheEntry = {
-    expiresAt: Date.now() + HOMEPAGE_RECOMMENDATION_TTL,
+  const entry: SnapshotEntry = {
+    expiresAt: Date.now() + SNAPSHOT_TTL,
     snapshot,
   };
 
-  homepageRecommendationCache.set(key, entry);
+  snapshotCache.set(key, entry);
 
-  // Finish saving before considering the generation job complete.
-  await persistHomepageSnapshot(key, entry);
+  await persistSnapshot(key, entry);
 
-  const listeners = homepageRecommendationListeners.get(key);
+  const subscribers = listeners.get(key);
 
-  listeners?.forEach((listener) => {
+  subscribers?.forEach((listener) => {
     try {
       listener(snapshot);
     } catch {
-      // One subscriber must not interrupt other subscribers.
+      // A subscriber must not interrupt other subscribers.
     }
   });
 }
+
+/* =========================================================
+   SUBSCRIPTION API
+   ========================================================= */
 
 export function subscribeHomepageRecommendations(
   type: ContentType,
   listener: HomepageRecommendationListener,
 ): () => void {
-  const key = getHomepageCacheKey(type);
+  const key = getSnapshotKey(type);
 
-  let listeners = homepageRecommendationListeners.get(key);
+  let subscribers = listeners.get(key);
 
-  if (!listeners) {
-    listeners = new Set();
-    homepageRecommendationListeners.set(key, listeners);
+  if (!subscribers) {
+    subscribers = new Set();
+    listeners.set(key, subscribers);
   }
 
-  listeners.add(listener);
+  subscribers.add(listener);
 
   let active = true;
 
   const restore = async () => {
-    const cached = await getHomepageSnapshot(type);
+    const cached = await getSnapshot(type);
 
     if (!active) return;
 
@@ -1274,10 +1622,9 @@ export function subscribeHomepageRecommendations(
       try {
         listener(cached.snapshot);
       } catch {
-        // Ignore subscriber errors.
+        // Ignore listener failures.
       }
 
-      // Keep stale content visible while refreshing.
       if (cached.expiresAt <= Date.now()) {
         void refreshHomepageRecommendations(type);
       }
@@ -1285,7 +1632,6 @@ export function subscribeHomepageRecommendations(
       return;
     }
 
-    // First visit or no saved snapshot.
     void refreshHomepageRecommendations(type);
   };
 
@@ -1294,20 +1640,24 @@ export function subscribeHomepageRecommendations(
   return () => {
     active = false;
 
-    listeners?.delete(listener);
+    subscribers?.delete(listener);
 
-    if (listeners?.size === 0) {
-      homepageRecommendationListeners.delete(key);
+    if (subscribers?.size === 0) {
+      listeners.delete(key);
     }
   };
 }
 
+/* =========================================================
+   FULL HOMEPAGE REFRESH
+   ========================================================= */
+
 export function refreshHomepageRecommendations(
   type: ContentType,
 ): Promise<void> {
-  const key = getHomepageCacheKey(type);
+  const key = getSnapshotKey(type);
 
-  const existing = homepageRecommendationInFlight.get(key);
+  const existing = snapshotInFlight.get(key);
 
   if (existing) return existing;
 
@@ -1322,10 +1672,10 @@ export function refreshHomepageRecommendations(
           profile,
         );
 
-      const previous = await getHomepageSnapshot(type);
+      const previous = await getSnapshot(type);
 
-      // Never replace useful saved results with a temporary
-      // empty response from the recommendation engine.
+      // Preserve the last good homepage if the recommendation
+      // engine temporarily returns nothing.
       if (
         recommendations.length === 0 &&
         previous &&
@@ -1342,14 +1692,28 @@ export function refreshHomepageRecommendations(
         recommendations,
       );
 
-      const hasExplicitFeedback =
-        getAllExplicitFeedback().some(
-          (feedback) => feedback.mediaType === type,
-        );
+      let hasExplicitFeedback = false;
+
+      try {
+        hasExplicitFeedback =
+          getAllExplicitFeedback().some(
+            (feedback) => feedback.mediaType === type,
+          );
+      } catch {
+        // Feedback is optional.
+      }
+
+      let hasWatchlist = false;
+
+      try {
+        hasWatchlist = getLocalWatchlist().length > 0;
+      } catch {
+        // Watchlist is optional.
+      }
 
       const hasUserSignals =
-        getHistoryIds().size > 0 ||
-        getLocalWatchlist().length > 0 ||
+        getExcludedIds().size > 0 ||
+        hasWatchlist ||
         profile !== null ||
         hasExplicitFeedback;
 
@@ -1369,22 +1733,22 @@ export function refreshHomepageRecommendations(
             : previous?.snapshot.rows ?? [],
       };
 
-      await publishHomepageRecommendations(type, snapshot);
+      await publishSnapshot(type, snapshot);
     } catch (error) {
       console.error(
-        "[RyuFlixx] Homepage recommendations failed:",
+        "[RyuFlixx] Homepage recommendation refresh failed:",
         error,
       );
 
-      // Leave the last successful snapshot untouched.
+      // Never erase the last successful snapshot on failure.
     }
   })();
 
-  homepageRecommendationInFlight.set(key, job);
+  snapshotInFlight.set(key, job);
 
   void job.finally(() => {
-    if (homepageRecommendationInFlight.get(key) === job) {
-      homepageRecommendationInFlight.delete(key);
+    if (snapshotInFlight.get(key) === job) {
+      snapshotInFlight.delete(key);
     }
   });
 
