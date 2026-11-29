@@ -481,7 +481,8 @@ const CONCEPTS: ConceptDefinition[] = [
   },
 ];
 
-const CONCEPT_BY_ID = new Map(
+/* Explicit key typing fixes the reported TypeScript error. */
+const CONCEPT_BY_ID = new Map<string, ConceptDefinition>(
   CONCEPTS.map((concept) => [
     concept.id,
     concept,
