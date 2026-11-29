@@ -1,3 +1,4 @@
+
 "use client";
 
 import CinematicMediaCard from "@/components/sections/Home/CinematicMediaCard";
@@ -5,7 +6,7 @@ import SectionTitle from "@/components/ui/other/SectionTitle";
 import Carousel from "@/components/ui/wrapper/Carousel";
 import { siteConfig } from "@/config/site";
 import type { ContentType } from "@/types";
-import type { HomepageRow } from "@/utils/personalization/homepage-generation-engine";
+import type { HomepageRow } from "@/utils/personalization/homepage-recommendation-service";
 import {
   refreshHomepageRecommendations,
   subscribeHomepageRecommendations,
@@ -123,7 +124,6 @@ const GeneratedRows: React.FC<GeneratedRowsProps> = ({ type }) => {
     let active = true;
     const currentRequest = ++requestId.current;
 
-    // Restore baseline shelves immediately from the session cache.
     const cachedBaseline = baselineCache.get(type);
 
     if (cachedBaseline && cachedBaseline.expiresAt > Date.now()) {
@@ -133,7 +133,6 @@ const GeneratedRows: React.FC<GeneratedRowsProps> = ({ type }) => {
       setBaselineLoaded(false);
     }
 
-    // Baseline loading is independent of personalization.
     void loadBaselineRows(type).then((result) => {
       if (!active || currentRequest !== requestId.current) return;
 
@@ -141,8 +140,6 @@ const GeneratedRows: React.FC<GeneratedRowsProps> = ({ type }) => {
       setBaselineLoaded(true);
     });
 
-    // Personalized rows subscribe to the same shared snapshot
-    // as For You. No separate recommendation job is started here.
     const unsubscribe = subscribeHomepageRecommendations(
       type,
       (snapshot) => {
