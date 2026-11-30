@@ -39,7 +39,7 @@ type HomepageRecommendationListener = (
   snapshot: HomepageRecommendationSnapshot,
 ) => void;
 
-type CacheEntry = {
+type GenerationCacheEntry = {
   expiresAt: number;
   rows: HomepageRow[];
 };
@@ -57,40 +57,64 @@ type PersistedSnapshot = SnapshotEntry & {
    CONFIGURATION
    ========================================================= */
 
-const GENERATION_CACHE_TTL = 5 * 60 * 1000;
-const SNAPSHOT_TTL = 5 * 60 * 1000;
+const GENERATION_CACHE_TTL = 30 * 60 * 1000;
+const SNAPSHOT_TTL = 12 * 60 * 60 * 1000;
 
 const MAX_FOR_YOU_ITEMS = 12;
+
+const RECOMMENDATION_WAIT_LIMIT = 20_000;
+const NARRATIVE_WAIT_LIMIT = 20_000;
 
 const DB_NAME = "ryuflix-homepage-recommendations";
 const DB_VERSION = 1;
 const DB_STORE = "snapshots";
 
 /*
- * v6 ensures this engine cannot restore old narrative shelves.
- * The model revision also separates in-memory generations.
+ * v7 isolates snapshots made by the newer loading pipeline.
+ * The previous v6 data remains untouched as a fallback.
  */
 
 const SNAPSHOT_BASE_KEY =
-  "ryuflix_homepage_recommendations_v6";
+  "ryuflix_homepage_recommendations_v7";
 
 const HOMEPAGE_MODEL_REVISION =
-  "narrative-hybrid-v2";
+  "narrative-hybrid-v3-fast-publish";
 
 /* =========================================================
    IN-MEMORY STATE
    ========================================================= */
 
-const generationCache = new Map<string, CacheEntry>();
+const generationCache = new Map<
+  string,
+  GenerationCacheEntry
+>();
 
 const generationInFlight = new Map<
   string,
   Promise<HomepageRow[]>
 >();
 
-const snapshotCache = new Map<string, SnapshotEntry>();
+const recommendationInFlight = new Map<
+  string,
+  Promise<RecommendationItem[]>
+>();
 
-const snapshotInFlight = new Map<string, Promise<void>>();
+const refreshInFlight = new Map<
+  string,
+  Promise<void>
+>();
+
+const lateRefreshInFlight = new Map<
+  string,
+  Promise<void>
+>();
+
+const lateRowPublication = new Map<
+  string,
+  Promise<void>
+>();
+
+const snapshotCache = new Map<string, SnapshotEntry>();
 
 const listeners = new Map<
   string,
@@ -98,6 +122,43 @@ const listeners = new Map<
 >();
 
 let databasePromise: Promise<IDBDatabase | null> | null = null;
+
+/* =========================================================
+   TIME-BOUNDED ASYNC HELPERS
+   ========================================================= */
+
+function withDeadline<T>(
+  promise: Promise<T>,
+  milliseconds: number,
+): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+
+      settled = true;
+      resolve(null);
+    }, milliseconds);
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+
+        settled = true;
+        window.clearTimeout(timeout);
+        resolve(value);
+      },
+      () => {
+        if (settled) return;
+
+        settled = true;
+        window.clearTimeout(timeout);
+        resolve(null);
+      },
+    );
+  });
+}
 
 /* =========================================================
    PROFILE ACCESS
@@ -186,7 +247,7 @@ function getProfileFingerprint(
 }
 
 /* =========================================================
-   EXCLUSION HELPERS
+   EXCLUSION AND FOR YOU HELPERS
    ========================================================= */
 
 function getSuppressedIds(
@@ -252,6 +313,55 @@ function filterVisibleRecommendations(
 }
 
 /* =========================================================
+   RECOMMENDATION REQUEST DEDUPLICATION
+   ========================================================= */
+
+function getRecommendationTaskKey(
+  type: ContentType,
+  profile: TasteProfile | null,
+): string {
+  return [
+    type,
+    getProfileFingerprint(profile),
+    getFeedbackFingerprint(type),
+  ].join("|");
+}
+
+function getRecommendationTask(
+  type: ContentType,
+  profile: TasteProfile | null,
+): Promise<RecommendationItem[]> {
+  const key = getRecommendationTaskKey(type, profile);
+
+  const existing = recommendationInFlight.get(key);
+
+  if (existing) return existing;
+
+  const job = getGorseInspiredRecommendations(
+    type,
+    30,
+    profile,
+  ).catch((error) => {
+    console.error(
+      "[RyuFlixx] Gorse recommendation request failed:",
+      error,
+    );
+
+    return [];
+  });
+
+  recommendationInFlight.set(key, job);
+
+  void job.finally(() => {
+    if (recommendationInFlight.get(key) === job) {
+      recommendationInFlight.delete(key);
+    }
+  });
+
+  return job;
+}
+
+/* =========================================================
    GENERATION CACHE
    ========================================================= */
 
@@ -279,11 +389,7 @@ export async function generateHomepageRows(
 
   const recommendations =
     suppliedRecommendations ??
-    await getGorseInspiredRecommendations(
-      type,
-      30,
-      profile,
-    );
+    await getRecommendationTask(type, profile);
 
   const key = makeGenerationKey(
     type,
@@ -299,9 +405,7 @@ export async function generateHomepageRows(
 
   const existing = generationInFlight.get(key);
 
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
 
   const job = buildNarrativeHomepageRows(
     type,
@@ -366,9 +470,7 @@ function isSnapshotEntry(
 }
 
 function openDatabase(): Promise<IDBDatabase | null> {
-  if (databasePromise) {
-    return databasePromise;
-  }
+  if (databasePromise) return databasePromise;
 
   databasePromise = new Promise((resolve) => {
     if (typeof indexedDB === "undefined") {
@@ -416,20 +518,15 @@ function openDatabase(): Promise<IDBDatabase | null> {
 function readLocalSnapshot(
   key: string,
 ): SnapshotEntry | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
+  if (typeof window === "undefined") return null;
 
   try {
     const raw = window.localStorage.getItem(key);
-
     if (!raw) return null;
 
     const parsed: unknown = JSON.parse(raw);
 
-    return isSnapshotEntry(parsed)
-      ? parsed
-      : null;
+    return isSnapshotEntry(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -440,7 +537,6 @@ async function readDatabaseSnapshot(
 ): Promise<SnapshotEntry | null> {
   try {
     const database = await openDatabase();
-
     if (!database) return null;
 
     return await new Promise((resolve) => {
@@ -469,9 +565,7 @@ async function readDatabaseSnapshot(
         };
 
         resolve(
-          isSnapshotEntry(entry)
-            ? entry
-            : null,
+          isSnapshotEntry(entry) ? entry : null,
         );
       };
 
@@ -489,6 +583,11 @@ async function getSnapshot(
   const key = getSnapshotKey(type);
 
   const memory = snapshotCache.get(key);
+
+  /*
+   * Expired snapshots are still useful for immediate display.
+   * Expiration schedules a refresh; it does not blank the page.
+   */
 
   if (memory) return memory;
 
@@ -532,7 +631,6 @@ async function persistSnapshot(
 
   try {
     const database = await openDatabase();
-
     if (!database) return;
 
     await new Promise<void>((resolve) => {
@@ -554,7 +652,7 @@ async function persistSnapshot(
       transaction.onabort = () => resolve();
     });
   } catch {
-    // Keep the in-memory and localStorage copies.
+    // Keep in-memory and localStorage copies.
   }
 }
 
@@ -573,15 +671,137 @@ async function publishSnapshot(
 
   await persistSnapshot(key, entry);
 
-  const subscribers = listeners.get(key);
-
-  subscribers?.forEach((listener) => {
+  listeners.get(key)?.forEach((listener) => {
     try {
       listener(snapshot);
     } catch {
       // A subscriber must not interrupt other subscribers.
     }
   });
+}
+
+/* =========================================================
+   LATE RESULT PUBLICATION
+   ========================================================= */
+
+async function publishCompletedNarrativeRows(
+  type: ContentType,
+  snapshot: HomepageRecommendationSnapshot,
+  rowsPromise: Promise<HomepageRow[]>,
+): Promise<void> {
+  const key = getSnapshotKey(type);
+
+  const existing = lateRowPublication.get(key);
+
+  if (existing) return existing;
+
+  const job = rowsPromise
+    .then(async (rows) => {
+      await publishSnapshot(type, {
+        ...snapshot,
+        rows,
+      });
+    })
+    .catch((error) => {
+      console.error(
+        "[RyuFlixx] Late narrative row publication failed:",
+        error,
+      );
+    });
+
+  lateRowPublication.set(key, job);
+
+  try {
+    await job;
+  } finally {
+    if (lateRowPublication.get(key) === job) {
+      lateRowPublication.delete(key);
+    }
+  }
+}
+
+/* =========================================================
+   HOMEPAGE STAGED REFRESH
+   ========================================================= */
+
+async function completeHomepageRefresh(
+  type: ContentType,
+  profile: TasteProfile | null,
+  recommendations: RecommendationItem[],
+  previous: SnapshotEntry | null,
+): Promise<void> {
+  if (
+    recommendations.length === 0 &&
+    previous &&
+    (
+      previous.snapshot.forYou.length > 0 ||
+      previous.snapshot.rows.length > 0
+    )
+  ) {
+    return;
+  }
+
+  const vectors = getFeedbackVectors(type);
+  const forYou = filterVisibleRecommendations(
+    recommendations,
+    type,
+  );
+
+  const hasUserSignals =
+    vectors.length > 0 ||
+    Boolean(profile && profile.confidence > 0);
+
+  /*
+   * Stage 1: publish For You immediately.
+   * Keep the previous generated shelves visible while the
+   * narrative engine works on its new result.
+   */
+
+  const interimSnapshot: HomepageRecommendationSnapshot = {
+    eligible:
+      hasUserSignals ||
+      Boolean(previous?.snapshot.eligible),
+
+    forYou:
+      forYou.length > 0
+        ? forYou
+        : previous?.snapshot.forYou ?? [],
+
+    rows: previous?.snapshot.rows ?? [],
+  };
+
+  await publishSnapshot(type, interimSnapshot);
+
+  /*
+   * Stage 2: generate personalized shelves.
+   * The UI waits at most 20 seconds for this stage.
+   * The underlying task is allowed to finish and publish later.
+   */
+
+  const rowsPromise = generateHomepageRows(
+    type,
+    recommendations,
+  );
+
+  const rows = await withDeadline(
+    rowsPromise,
+    NARRATIVE_WAIT_LIMIT,
+  );
+
+  if (rows !== null) {
+    await publishSnapshot(type, {
+      ...interimSnapshot,
+      rows,
+    });
+
+    return;
+  }
+
+  void publishCompletedNarrativeRows(
+    type,
+    interimSnapshot,
+    rowsPromise,
+  );
 }
 
 /* =========================================================
@@ -649,89 +869,84 @@ export function refreshHomepageRecommendations(
 ): Promise<void> {
   const key = getSnapshotKey(type);
 
-  const existing = snapshotInFlight.get(key);
+  const existing = refreshInFlight.get(key);
 
-  if (existing) {
-    return existing;
-  }
+  if (existing) return existing;
+
+  const lateExisting = lateRefreshInFlight.get(key);
+
+  if (lateExisting) return lateExisting;
 
   const job = (async () => {
     try {
       const profile = getTasteProfile();
-
-      const recommendations =
-        await getGorseInspiredRecommendations(
-          type,
-          30,
-          profile,
-        );
-
       const previous = await getSnapshot(type);
 
-      /*
-       * A temporary TMDB failure must not erase the last
-       * successfully generated homepage.
-       */
+      const recommendationTask = getRecommendationTask(
+        type,
+        profile,
+      );
 
-      if (
-        recommendations.length === 0 &&
-        previous &&
-        (
-          previous.snapshot.forYou.length > 0 ||
-          previous.snapshot.rows.length > 0
-        )
-      ) {
+      const recommendations = await withDeadline(
+        recommendationTask,
+        RECOMMENDATION_WAIT_LIMIT,
+      );
+
+      if (recommendations === null) {
+        /*
+         * Do not leave the homepage waiting for Gorse.
+         * When its request eventually completes, finish the
+         * refresh in the background and publish the result.
+         */
+
+        const lateJob = recommendationTask
+          .then((resolved) =>
+            completeHomepageRefresh(
+              type,
+              profile,
+              resolved,
+              previous,
+            ),
+          )
+          .catch((error) => {
+            console.error(
+              "[RyuFlixx] Late recommendation refresh failed:",
+              error,
+            );
+          });
+
+        lateRefreshInFlight.set(key, lateJob);
+
+        void lateJob.finally(() => {
+          if (lateRefreshInFlight.get(key) === lateJob) {
+            lateRefreshInFlight.delete(key);
+          }
+        });
+
         return;
       }
 
-      const vectors = getFeedbackVectors(type);
-
-      const rows = await generateHomepageRows(
+      await completeHomepageRefresh(
         type,
+        profile,
         recommendations,
+        previous,
       );
-
-      const forYou = filterVisibleRecommendations(
-        recommendations,
-        type,
-      );
-
-      const hasUserSignals =
-        vectors.length > 0 ||
-        Boolean(
-          profile &&
-          profile.confidence > 0,
-        );
-
-      const snapshot: HomepageRecommendationSnapshot = {
-        eligible:
-          hasUserSignals ||
-          Boolean(previous?.snapshot.eligible),
-
-        forYou:
-          forYou.length > 0
-            ? forYou
-            : previous?.snapshot.forYou ?? [],
-
-        rows,
-      };
-
-      await publishSnapshot(type, snapshot);
     } catch (error) {
       console.error(
-        "[RyuFlixx] Homepage intelligence refresh failed:",
+        "[RyuFlixx] Homepage refresh failed:",
         error,
       );
 
-      // Never erase the last successful snapshot on failure.
+      // Preserve the last successful homepage.
     }
   })();
 
-  snapshotInFlight.set(key, job);
+  refreshInFlight.set(key, job);
 
   void job.finally(() => {
-    if (snapshotInFlight.get(key) === job) {
-      snapshotInFlight.delete(key);
+    if (refreshInFlight.get(key) === job) {
+      refreshInFlight.delete(key);
     }
   });
 
