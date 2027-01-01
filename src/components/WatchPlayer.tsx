@@ -469,6 +469,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
   useEffect(() => {
     setLoading(true);
     setConnectionSlow(false);
+    setServerMenuOpen(false);
     clearLoadingTimers();
     clearResumeTimers();
 
@@ -861,129 +862,132 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
         </div>
       )}
 
-      <div
-        className={styles.bottomDock}
-        ref={serverMenuRef}
-        onPointerDown={handleMenuPointerDown}
-      >
+      {/* The source selector is mounted only after the loading overlay exits. */}
+      {!loading && (
         <div
-          className={`${styles.serverPanel} ${
-            serverMenuOpen ? styles.serverPanelOpen : ""
-          }`}
-          aria-hidden={!serverMenuOpen}
+          className={styles.bottomDock}
+          ref={serverMenuRef}
+          onPointerDown={handleMenuPointerDown}
         >
-          <div className={styles.panelHeader}>
-            <div>
-              <span className={styles.panelEyebrow}>
-                PLAYBACK OPTIONS
+          <div
+            className={`${styles.serverPanel} ${
+              serverMenuOpen ? styles.serverPanelOpen : ""
+            }`}
+            aria-hidden={!serverMenuOpen}
+          >
+            <div className={styles.panelHeader}>
+              <div>
+                <span className={styles.panelEyebrow}>
+                  PLAYBACK OPTIONS
+                </span>
+                <h3>Choose a source</h3>
+                <p>
+                  Switch sources if your current stream isn't working.
+                </p>
+              </div>
+
+              <span className={styles.panelCount}>
+                {servers.length} SOURCES
               </span>
-              <h3>Choose a source</h3>
-              <p>
-                Switch sources if your current stream isn't working.
-              </p>
             </div>
 
-            <span className={styles.panelCount}>
-              {servers.length} SOURCES
+            <div className={styles.sourceList} role="listbox" aria-label="Available playback sources">
+              {servers.map((server, index) => {
+                const active = index === safeIndex;
+
+                return (
+                  <button
+                    key={`${server.title}-${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    disabled={switching}
+                    onClick={() => void changeServer(index)}
+                    className={`${styles.sourceOption} ${
+                      active ? styles.sourceOptionActive : ""
+                    }`}
+                  >
+                    <span className={styles.sourceNumber}>
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+
+                    <span className={styles.sourceInfo}>
+                      <span className={styles.sourceName}>
+                        {server.title}
+                      </span>
+
+                      <span className={styles.sourceBadges}>
+                        {server.recommended && (
+                          <span className={styles.sourceBadgeRecommended}>
+                            Recommended
+                          </span>
+                        )}
+                        {server.fast && (
+                          <span className={styles.sourceBadge}>
+                            Fast
+                          </span>
+                        )}
+                        {server.resumable && (
+                          <span className={styles.sourceBadge}>
+                            Resume
+                          </span>
+                        )}
+                        {server.ads && (
+                          <span className={styles.sourceBadgeMuted}>
+                            Ads
+                          </span>
+                        )}
+                      </span>
+                    </span>
+
+                    <span className={styles.sourceCheck}>
+                      {active ? <CheckIcon /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setServerMenuOpen((open) => !open)}
+            className={`${styles.serverPill} ${
+              serverMenuOpen ? styles.serverPillOpen : ""
+            }`}
+            aria-expanded={serverMenuOpen}
+            aria-haspopup="listbox"
+            aria-label={`Playback source: ${currentServer.title}. ${
+              serverMenuOpen ? "Close" : "Choose"
+            } source`}
+          >
+            <span className={styles.pillSignal}>
+              <span />
+              <span />
+              <span />
             </span>
-          </div>
 
-          <div className={styles.sourceList} role="listbox" aria-label="Available playback sources">
-            {servers.map((server, index) => {
-              const active = index === safeIndex;
+            <span className={styles.pillCopy}>
+              <span className={styles.pillEyebrow}>
+                PLAYING FROM
+              </span>
+              <span className={styles.pillServer}>
+                {currentServer.title}
+              </span>
+            </span>
 
-              return (
-                <button
-                  key={`${server.title}-${index}`}
-                  type="button"
-                  role="option"
-                  aria-selected={active}
-                  disabled={switching}
-                  onClick={() => void changeServer(index)}
-                  className={`${styles.sourceOption} ${
-                    active ? styles.sourceOptionActive : ""
-                  }`}
-                >
-                  <span className={styles.sourceNumber}>
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
+            <span className={styles.pillDivider} />
 
-                  <span className={styles.sourceInfo}>
-                    <span className={styles.sourceName}>
-                      {server.title}
-                    </span>
+            <span className={styles.pillChange}>
+              {serverMenuOpen ? "Close" : "Sources"}
+            </span>
 
-                    <span className={styles.sourceBadges}>
-                      {server.recommended && (
-                        <span className={styles.sourceBadgeRecommended}>
-                          Recommended
-                        </span>
-                      )}
-                      {server.fast && (
-                        <span className={styles.sourceBadge}>
-                          Fast
-                        </span>
-                      )}
-                      {server.resumable && (
-                        <span className={styles.sourceBadge}>
-                          Resume
-                        </span>
-                      )}
-                      {server.ads && (
-                        <span className={styles.sourceBadgeMuted}>
-                          Ads
-                        </span>
-                      )}
-                    </span>
-                  </span>
-
-                  <span className={styles.sourceCheck}>
-                    {active ? <CheckIcon /> : null}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+            <span className={styles.pillChevron}>
+              <ChevronIcon expanded={serverMenuOpen} />
+            </span>
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setServerMenuOpen((open) => !open)}
-          className={`${styles.serverPill} ${
-            serverMenuOpen ? styles.serverPillOpen : ""
-          }`}
-          aria-expanded={serverMenuOpen}
-          aria-haspopup="listbox"
-          aria-label={`Playback source: ${currentServer.title}. ${
-            serverMenuOpen ? "Close" : "Choose"
-          } source`}
-        >
-          <span className={styles.pillSignal}>
-            <span />
-            <span />
-            <span />
-          </span>
-
-          <span className={styles.pillCopy}>
-            <span className={styles.pillEyebrow}>
-              PLAYING FROM
-            </span>
-            <span className={styles.pillServer}>
-              {currentServer.title}
-            </span>
-          </span>
-
-          <span className={styles.pillDivider} />
-
-          <span className={styles.pillChange}>
-            {serverMenuOpen ? "Close" : "Sources"}
-          </span>
-
-          <span className={styles.pillChevron}>
-            <ChevronIcon expanded={serverMenuOpen} />
-          </span>
-        </button>
-      </div>
+      )}
 
       {switching && (
         <div className={styles.switchNotice} role="status">
