@@ -8,57 +8,18 @@ import {
 } from "@/utils/localStorage";
 import MoviePlayer from "@/components/sections/Movie/Player/Player";
 import type { Params } from "@/types";
-import type { MovieDetails } from "tmdb-ts/dist/types/movies";
 import { isEmpty } from "@/utils/helpers";
 import { Button, Spinner } from "@heroui/react";
 import { useQuery } from "@tanstack/react-query";
 import { use, useMemo } from "react";
 import { notFound } from "next/navigation";
 
-const MOVIE_REQUEST_TIMEOUT = 15_000;
-
-function fetchMovieWithTimeout(id: number): Promise<MovieDetails> {
-  return new Promise<MovieDetails>((resolve, reject) => {
-    let settled = false;
-
-    const timer = window.setTimeout(() => {
-      if (settled) return;
-
-      settled = true;
-      reject(
-        new Error(
-          "Movie information is taking too long to load. Please try again.",
-        ),
-      );
-    }, MOVIE_REQUEST_TIMEOUT);
-
-    tmdb.movies.details(id).then(
-      (movie) => {
-        if (settled) return;
-
-        settled = true;
-        window.clearTimeout(timer);
-        resolve(movie as MovieDetails);
-      },
-      (error: unknown) => {
-        if (settled) return;
-
-        settled = true;
-        window.clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-}
-
 function getSafeStartPosition(
   id: number,
   expectedDuration: number,
 ): number {
   try {
-    const history = getWatchHistory();
-
-    const saved = history.find(
+    const saved = getWatchHistory().find(
       (entry) => entry.key === `movie-${id}`,
     );
 
@@ -108,15 +69,18 @@ const MoviePlayerPage: React.FC<Params<{ id: string }>> = ({
     data: movie,
     isPending,
     isFetching,
+    isError,
     error,
     refetch,
-  } = useQuery<MovieDetails>({
+  } = useQuery({
     queryKey: ["movie-player-detail", id],
-    queryFn: () => fetchMovieWithTimeout(id),
+    queryFn: () => tmdb.movies.details(id),
     enabled: Number.isInteger(id) && id > 0,
-    retry: false,
+    retry: 2,
+    retryDelay: (attempt) =>
+      Math.min(1000 * 2 ** attempt, 5000),
     staleTime: 5 * 60 * 1000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 
   const startAt = useMemo(() => {
@@ -134,7 +98,12 @@ const MoviePlayerPage: React.FC<Params<{ id: string }>> = ({
     notFound();
   }
 
-  if (error) {
+  if (isError) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "The movie information request failed.";
+
     return (
       <main className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#030305] px-6 text-white">
         <div className="flex w-full max-w-sm flex-col items-center text-center">
@@ -164,8 +133,12 @@ const MoviePlayerPage: React.FC<Params<{ id: string }>> = ({
           </h1>
 
           <p className="mt-2 max-w-xs text-sm leading-relaxed text-white/45">
-            Movie information couldn't be retrieved. Check your connection
-            and try again.
+            The movie information request failed. You can retry without
+            leaving the player.
+          </p>
+
+          <p className="mt-3 max-w-xs break-words text-[11px] text-white/25">
+            {errorMessage}
           </p>
 
           <Button
