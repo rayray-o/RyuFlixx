@@ -2,9 +2,31 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "../env";
 
-const PROTECTED_PATHS = env.PROTECTED_PATHS?.split(",") ?? [];
+const PROTECTED_PATHS = (env.PROTECTED_PATHS ?? "")
+  .split(",")
+  .map((path) => path.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+function requiresAuthentication(pathname: string): boolean {
+  if (pathname === "/auth") {
+    return true;
+  }
+
+  return PROTECTED_PATHS.some(
+    (path) =>
+      pathname === path ||
+      pathname.startsWith(`${path}/`),
+  );
+}
 
 export async function updateSession(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // Public pages do not need a Supabase identity lookup.
+  if (!requiresAuthentication(pathname)) {
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -15,12 +37,17 @@ export async function updateSession(request: NextRequest) {
         getAll() {
           return request.cookies.getAll();
         },
+
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+          cookiesToSet.forEach(({ name, value }) => {
+            request.cookies.set(name, value);
+          });
+
           supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options),
-          );
+
+          cookiesToSet.forEach(({ name, value, options }) => {
+            supabaseResponse.cookies.set(name, value, options);
+          });
         },
       },
     },
@@ -30,34 +57,45 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
-
-  // if user is not logged in and the current pathname is protected, redirect to login page
-  if (!user && PROTECTED_PATHS.some((url) => pathname.startsWith(url))) {
+  if (
+    !user &&
+    PROTECTED_PATHS.some(
+      (path) =>
+        pathname === path ||
+        pathname.startsWith(`${path}/`),
+    )
+  ) {
     const url = request.nextUrl.clone();
     url.pathname = "/auth";
 
-    const redirectRes = NextResponse.redirect(url);
+    const redirectResponse = NextResponse.redirect(url);
 
     supabaseResponse.cookies.getAll().forEach((cookie) => {
-      redirectRes.cookies.set(cookie.name, cookie.value, cookie);
+      redirectResponse.cookies.set(
+        cookie.name,
+        cookie.value,
+        cookie,
+      );
     });
 
-    return redirectRes;
+    return redirectResponse;
   }
 
-  // if user is logged in and the current pathname is auth, redirect to home page
   if (user && pathname === "/auth") {
     const url = request.nextUrl.clone();
     url.pathname = "/";
 
-    const redirectRes = NextResponse.redirect(url);
+    const redirectResponse = NextResponse.redirect(url);
 
     supabaseResponse.cookies.getAll().forEach((cookie) => {
-      redirectRes.cookies.set(cookie.name, cookie.value, cookie);
+      redirectResponse.cookies.set(
+        cookie.name,
+        cookie.value,
+        cookie,
+      );
     });
 
-    return redirectRes;
+    return redirectResponse;
   }
 
   return supabaseResponse;
