@@ -2,13 +2,11 @@
 "use client";
 
 import Link from "next/link";
-import { cn } from "@/utils/helpers";
 import {
   List,
   Next,
   Prev,
 } from "@/utils/icons";
-
 import type { TvShowPlayerProps } from "./Player";
 
 interface TvShowPlayerHeaderProps
@@ -24,9 +22,6 @@ const TvShowPlayerHeader: React.FC<
   TvShowPlayerHeaderProps
 > = ({
   id,
-  seriesName,
-  seasonName,
-  episode,
   selectedSource,
   nextEpisodeNumber,
   nextEpisodeSeason,
@@ -48,95 +43,75 @@ const TvShowPlayerHeader: React.FC<
     ? `/tv/${id}/${nextEpisodeSeason}/${nextEpisodeNumber}/player?src=${selectedSource}`
     : undefined;
 
-  const controlClass =
-    "flex h-[50px] min-w-0 items-center justify-center gap-2 rounded-xl border border-white/[0.09] bg-white/[0.045] px-2 text-white/70 backdrop-blur-xl transition-all duration-200 hover:border-white/20 hover:bg-white/[0.09] hover:text-white active:scale-[0.97]";
+  const buttonClass = [
+    "flex h-10 min-w-10 items-center justify-center gap-1.5",
+    "rounded-full border border-white/15",
+    "bg-white/[0.075] px-3 text-white/80",
+    "backdrop-blur-2xl shadow-lg",
+    "transition-all duration-200",
+    "hover:border-white/30 hover:bg-white/[0.15] hover:text-white",
+    "active:scale-95",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
+  ].join(" ");
 
-  const disabledClass =
-    "pointer-events-none opacity-25";
+  const disabledClass = "opacity-25 pointer-events-none";
 
   return (
-    <section className="mt-6 mb-8 w-full px-3 sm:px-0">
-      {/* Episode identification */}
-      <div className="mb-4 flex min-w-0 items-center gap-3 px-1">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-xs font-medium text-white/40">
-            {seriesName}
-            <span className="mx-1.5 text-white/20">/</span>
-            {seasonName}
-          </p>
-
-          <p className="mt-0.5 truncate text-sm font-semibold tracking-tight text-white/90 sm:text-base">
-            {episode.name}
-          </p>
-        </div>
-
-        <span className="shrink-0 text-[11px] font-medium tabular-nums text-white/35">
-          S{String(episode.season_number).padStart(2, "0")}
-          {" · "}
-          E{String(episode.episode_number).padStart(2, "0")}
-        </span>
-      </div>
-
-      {/* Neutral navigation controls */}
-      <div className="grid grid-cols-3 gap-2">
-        {previousHref ? (
-          <Link
-            href={previousHref}
-            aria-label="Previous episode"
-            className={controlClass}
-          >
-            <Prev size={18} className="shrink-0" />
-            <span className="truncate text-xs font-semibold sm:text-sm">
-              Previous
-            </span>
-          </Link>
-        ) : (
-          <div
-            aria-disabled="true"
-            className={cn(controlClass, disabledClass)}
-          >
-            <Prev size={18} />
-            <span className="truncate text-xs font-semibold sm:text-sm">
-              Previous
-            </span>
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenEpisode}
-          className={controlClass}
+    <div
+      className={[
+        "pointer-events-auto absolute left-1/2",
+        "top-[calc(env(safe-area-inset-top)+72px)]",
+        "z-10 flex -translate-x-1/2 items-center gap-2",
+        "whitespace-nowrap",
+      ].join(" ")}
+    >
+      {previousHref ? (
+        <Link
+          href={previousHref}
+          aria-label="Previous episode"
+          title="Previous episode"
+          className={buttonClass}
         >
-          <List size={18} className="shrink-0" />
-          <span className="truncate text-xs font-semibold sm:text-sm">
-            Episodes
-          </span>
-        </button>
+          <Prev size={17} />
+        </Link>
+      ) : (
+        <div
+          aria-disabled="true"
+          className={`${buttonClass} ${disabledClass}`}
+        >
+          <Prev size={17} />
+        </div>
+      )}
 
-        {nextHref ? (
-          <Link
-            href={nextHref}
-            aria-label="Next episode"
-            className={controlClass}
-          >
-            <span className="truncate text-xs font-semibold sm:text-sm">
-              Next
-            </span>
-            <Next size={18} className="shrink-0" />
-          </Link>
-        ) : (
-          <div
-            aria-disabled="true"
-            className={cn(controlClass, disabledClass)}
-          >
-            <span className="truncate text-xs font-semibold sm:text-sm">
-              Next
-            </span>
-            <Next size={18} />
-          </div>
-        )}
-      </div>
-    </section>
+      <button
+        type="button"
+        onClick={onOpenEpisode}
+        className={`${buttonClass} !px-4`}
+      >
+        <List size={17} />
+        <span className="text-[11px] font-semibold">
+          Episodes
+        </span>
+      </button>
+
+      {nextHref ? (
+        <Link
+          href={nextHref}
+          aria-label="Next episode"
+          title="Next episode"
+          className={buttonClass}
+        >
+          <Next size={17} />
+        </Link>
+      ) : (
+        <div
+          aria-disabled="true"
+          className={`${buttonClass} ${disabledClass}`}
+        >
+          <Next size={17} />
+        </div>
+      )}
+    </div>
   );
 };
 
