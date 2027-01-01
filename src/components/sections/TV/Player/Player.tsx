@@ -2,7 +2,6 @@
 "use client";
 
 import { siteConfig } from "@/config/site";
-import { cn } from "@/utils/helpers";
 import { getTvShowPlayers } from "@/utils/players";
 import { setTvContinuation } from "@/utils/localStorage";
 import {
@@ -10,17 +9,21 @@ import {
   useDocumentTitle,
 } from "@mantine/hooks";
 import dynamic from "next/dynamic";
-import { parseAsInteger, useQueryState } from "nuqs";
-import { memo, useCallback, useEffect, useRef } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 import type { Episode, TvShowDetails } from "tmdb-ts";
-import { SpacingClasses } from "@/utils/constants";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
 import WatchPlayer from "@/components/WatchPlayer";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { ArrowLeft } from "@/utils/icons";
+import { parseAsInteger, useQueryState } from "nuqs";
 
-const TvShowPlayerHeader = dynamic(() => import("./Header"));
+const TvShowPlayerHeader = dynamic(
+  () => import("./Header"),
+);
 
 const TvShowPlayerEpisodeSelection = dynamic(
   () => import("./EpisodeSelection"),
@@ -63,15 +66,17 @@ const TvShowPlayer: React.FC<TvShowPlayerProps> = ({
   const playerFrameRef = useRef<HTMLIFrameElement | null>(null);
   const transitioningRef = useRef(false);
 
-  // Record the episode the user actually opened, even before
-  // the provider sends its first playback-progress event.
   useEffect(() => {
     setTvContinuation({
       mediaId: id,
       season: episode.season_number,
       episode: episode.episode_number,
     });
-  }, [id, episode.season_number, episode.episode_number]);
+  }, [
+    id,
+    episode.season_number,
+    episode.episode_number,
+  ]);
 
   const players = getTvShowPlayers(
     id,
@@ -134,58 +139,65 @@ const TvShowPlayer: React.FC<TvShowPlayerProps> = ({
     ]),
   });
 
-  const handleDrawerSourceChange = useCallback(async (index: number) => {
-    await flushProgress();
-    await setSelectedSource(index);
-  }, [flushProgress, setSelectedSource]);
-
   useDocumentTitle(
     `Play ${props.seriesName} - ${props.seasonName} - ${episode.name} | ${siteConfig.name}`,
   );
 
   const safeSelectedSource = players.length > 0
-    ? Math.min(Math.max(selectedSource, 0), players.length - 1)
+    ? Math.min(
+        Math.max(selectedSource, 0),
+        players.length - 1,
+      )
     : 0;
+
+  const posterUrl = tv.poster_path
+    ? `https://image.tmdb.org/t/p/w500${tv.poster_path}`
+    : undefined;
+
+  const backdropUrl = tv.backdrop_path
+    ? `https://image.tmdb.org/t/p/original${tv.backdrop_path}`
+    : posterUrl;
+
+  const episodeTitle =
+    `${props.seriesName} — ${props.seasonName} — ${episode.name}`;
+
+  const episodeSubtitle =
+    `SEASON ${String(episode.season_number).padStart(2, "0")} · EPISODE ${String(episode.episode_number).padStart(2, "0")}`;
+
+  const episodeControls = (
+    <TvShowPlayerHeader
+      id={id}
+      seriesName={props.seriesName}
+      seasonName={props.seasonName}
+      episode={episode}
+      selectedSource={safeSelectedSource}
+      nextEpisodeNumber={props.nextEpisodeNumber}
+      nextEpisodeSeason={props.nextEpisodeSeason}
+      prevEpisodeNumber={props.prevEpisodeNumber}
+      prevEpisodeSeason={props.prevEpisodeSeason}
+      onOpenEpisode={episodeHandlers.open}
+    />
+  );
 
   return (
     <>
-      <div
-        className={cn(
-          "relative flex w-screen max-w-none flex-col sm:w-full",
-          SpacingClasses.reset,
-        )}
-      >
-        <div className="relative w-full">
-          <WatchPlayer
-            title={`${props.seriesName} — ${props.seasonName} — ${episode.name}`}
-            servers={players}
-            selectedServer={safeSelectedSource}
-            onServerChange={setSelectedSource}
-            getCurrentTime={getCurrentTime}
-            flushProgress={flushProgress}
-            iframeRef={playerFrameRef}
-            serverMemoryKey={`tv:${id}:s${episode.season_number}:e${episode.episode_number}`}
-            serverFallbackMemoryKey={`tv:${id}`}
-            resumeAt={startAt}
-          />
-
-          <Link
-            href={`/tv/${id}`}
-            aria-label="Back to show"
-            className="absolute left-3 top-3 z-30 flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/90 shadow-lg backdrop-blur-md transition-all duration-200 hover:bg-black/65 active:scale-95 sm:left-4 sm:top-4"
-          >
-            <ArrowLeft size={21} />
-          </Link>
-        </div>
-
-        <TvShowPlayerHeader
-          id={id}
-          episode={episode}
-          selectedSource={safeSelectedSource}
-          onOpenEpisode={episodeHandlers.open}
-          {...props}
-        />
-      </div>
+      <WatchPlayer
+        title={episodeTitle}
+        subtitle={episodeSubtitle}
+        posterUrl={posterUrl}
+        backdropUrl={backdropUrl}
+        backHref={`/tv/${id}`}
+        topOverlay={episodeControls}
+        servers={players}
+        selectedServer={safeSelectedSource}
+        onServerChange={setSelectedSource}
+        getCurrentTime={getCurrentTime}
+        flushProgress={flushProgress}
+        iframeRef={playerFrameRef}
+        serverMemoryKey={`tv:${id}:s${episode.season_number}:e${episode.episode_number}`}
+        serverFallbackMemoryKey={`tv:${id}`}
+        resumeAt={startAt}
+      />
 
       <TvShowPlayerEpisodeSelection
         id={id}
