@@ -58,7 +58,6 @@ type PersistedSnapshot = SnapshotEntry & {
    ========================================================= */
 
 const GENERATION_CACHE_TTL = 30 * 60 * 1000;
-const SNAPSHOT_TTL = 12 * 60 * 60 * 1000;
 
 const MAX_FOR_YOU_ITEMS = 12;
 
@@ -70,8 +69,8 @@ const DB_VERSION = 1;
 const DB_STORE = "snapshots";
 
 /*
- * v7 isolates snapshots made by the newer loading pipeline.
- * The previous v6 data remains untouched as a fallback.
+ * Keep the existing storage key so previously generated
+ * homepage snapshots can be recovered and migrated.
  */
 
 const SNAPSHOT_BASE_KEY =
@@ -79,6 +78,18 @@ const SNAPSHOT_BASE_KEY =
 
 const HOMEPAGE_MODEL_REVISION =
   "narrative-hybrid-v3-fast-publish";
+
+/*
+ * Snapshots no longer expire automatically.
+ *
+ * The old implementation expired them after 12 hours,
+ * causing unnecessary full homepage regeneration.
+ *
+ * A saved snapshot is replaced when the profile or
+ * feedback changes and a new refresh completes.
+ */
+
+const PERMANENT_SNAPSHOT_EXPIRY = Number.MAX_SAFE_INTEGER;
 
 /* =========================================================
    IN-MEMORY STATE
@@ -469,6 +480,25 @@ function isSnapshotEntry(
   );
 }
 
+/*
+ * Migrate old expiring snapshots to permanent snapshots.
+ * Existing users keep their saved shelves instead of
+ * rebuilding everything simply because the old timer fired.
+ */
+
+function makePermanentSnapshot(
+  entry: SnapshotEntry,
+): SnapshotEntry {
+  if (entry.expiresAt === PERMANENT_SNAPSHOT_EXPIRY) {
+    return entry;
+  }
+
+  return {
+    ...entry,
+    expiresAt: PERMANENT_SNAPSHOT_EXPIRY,
+  };
+}
+
 function openDatabase(): Promise<IDBDatabase | null> {
   if (databasePromise) return databasePromise;
 
@@ -584,46 +614,67 @@ async function getSnapshot(
 
   const memory = snapshotCache.get(key);
 
-  /*
-   * Expired snapshots are still useful for immediate display.
-   * Expiration schedules a refresh; it does not blank the page.
-   */
+  if (memory) {
+    const permanent = makePermanentSnapshot(memory);
 
-  if (memory) return memory;
+    if (permanent !== memory) {
+      snapshotCache.set(key, permanent);
+      void persistSnapshot(key, permanent);
+    }
+
+    return permanent;
+  }
 
   const local = readLocalSnapshot(key);
 
   if (local) {
-    snapshotCache.set(key, local);
-    return local;
+    const permanent = makePermanentSnapshot(local);
+
+    snapshotCache.set(key, permanent);
+
+    if (permanent !== local) {
+      void persistSnapshot(key, permanent);
+    }
+
+    return permanent;
   }
 
   const database = await readDatabaseSnapshot(key);
 
   if (database) {
-    snapshotCache.set(key, database);
+    const permanent = makePermanentSnapshot(database);
+
+    snapshotCache.set(key, permanent);
 
     try {
       window.localStorage.setItem(
         key,
-        JSON.stringify(database),
+        JSON.stringify(permanent),
       );
     } catch {
       // IndexedDB remains the durable fallback.
     }
+
+    if (permanent !== database) {
+      void persistSnapshot(key, permanent);
+    }
   }
 
-  return database;
+  return database
+    ? makePermanentSnapshot(database)
+    : null;
 }
 
 async function persistSnapshot(
   key: string,
   entry: SnapshotEntry,
 ): Promise<void> {
+  const permanent = makePermanentSnapshot(entry);
+
   try {
     window.localStorage.setItem(
       key,
-      JSON.stringify(entry),
+      JSON.stringify(permanent),
     );
   } catch {
     // IndexedDB is the durable fallback.
@@ -641,8 +692,8 @@ async function persistSnapshot(
 
       const record: PersistedSnapshot = {
         key,
-        expiresAt: entry.expiresAt,
-        snapshot: entry.snapshot,
+        expiresAt: permanent.expiresAt,
+        snapshot: permanent.snapshot,
       };
 
       transaction.objectStore(DB_STORE).put(record);
@@ -663,7 +714,7 @@ async function publishSnapshot(
   const key = getSnapshotKey(type);
 
   const entry: SnapshotEntry = {
-    expiresAt: Date.now() + SNAPSHOT_TTL,
+    expiresAt: PERMANENT_SNAPSHOT_EXPIRY,
     snapshot,
   };
 
@@ -742,6 +793,7 @@ async function completeHomepageRefresh(
   }
 
   const vectors = getFeedbackVectors(type);
+
   const forYou = filterVisibleRecommendations(
     recommendations,
     type,
@@ -752,9 +804,9 @@ async function completeHomepageRefresh(
     Boolean(profile && profile.confidence > 0);
 
   /*
-   * Stage 1: publish For You immediately.
-   * Keep the previous generated shelves visible while the
-   * narrative engine works on its new result.
+   * Publish For You immediately.
+   * Existing generated shelves remain visible while
+   * the next personalized result is calculated.
    */
 
   const interimSnapshot: HomepageRecommendationSnapshot = {
@@ -773,9 +825,12 @@ async function completeHomepageRefresh(
   await publishSnapshot(type, interimSnapshot);
 
   /*
-   * Stage 2: generate personalized shelves.
-   * The UI waits at most 20 seconds for this stage.
-   * The underlying task is allowed to finish and publish later.
+   * Build new shelves only after recommendation inputs
+   * have been refreshed.
+   *
+   * If the deadline is reached, the existing snapshot
+   * remains visible and the finished result is published
+   * when the calculation eventually completes.
    */
 
   const rowsPromise = generateHomepageRows(
@@ -837,9 +892,10 @@ export function subscribeHomepageRecommendations(
         // Ignore listener failures.
       }
 
-      if (cached.expiresAt <= Date.now()) {
-        void refreshHomepageRecommendations(type);
-      }
+      /*
+       * Permanent snapshots are restored without
+       * automatically launching another full build.
+       */
 
       return;
     }
@@ -880,6 +936,7 @@ export function refreshHomepageRecommendations(
   const job = (async () => {
     try {
       const profile = getTasteProfile();
+
       const previous = await getSnapshot(type);
 
       const recommendationTask = getRecommendationTask(
@@ -895,8 +952,8 @@ export function refreshHomepageRecommendations(
       if (recommendations === null) {
         /*
          * Do not leave the homepage waiting for Gorse.
-         * When its request eventually completes, finish the
-         * refresh in the background and publish the result.
+         * When its request eventually completes, finish
+         * the refresh in the background and publish it.
          */
 
         const lateJob = recommendationTask
