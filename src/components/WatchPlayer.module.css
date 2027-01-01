@@ -301,7 +301,7 @@
   height: 100%;
   object-fit: cover;
   opacity: 0.68;
-  filter: blur(1.3px) brightness(0.78) saturate(0.85);
+  filter: brightness(0.78) saturate(0.85);
   transform: scale(1.035);
 }
 
@@ -408,13 +408,14 @@
 .bottomDock {
   position: absolute;
   z-index: 50;
+  top: 15%;
   right: max(12px, env(safe-area-inset-right));
-  bottom: calc(17px + env(safe-area-inset-bottom));
   left: max(12px, env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
+  transform: translateY(-50%);
   pointer-events: none;
 }
 
@@ -1016,9 +1017,7 @@
 
   .bottomDock {
     right: 10px;
-    bottom: calc(12px + env(safe-area-inset-bottom));
     left: 10px;
-    gap: 9px;
   }
 
   .serverPill {
@@ -1110,14 +1109,6 @@
     margin-top: 13px;
   }
 
-  .bottomDock {
-    bottom: calc(7px + env(safe-area-inset-bottom));
-  }
-
-  .serverPill {
-    min-height: 49px;
-  }
-
   .serverPanelOpen {
     max-height: min(60dvh, 315px);
   }
@@ -1138,25 +1129,5 @@
   .serverPanel,
   .loading {
     transition-duration: 0.01ms;
-  }
-}
-
-/* RyuFlixx player positioning and poster clarity */
-
-.bottomDock {
-  top: 42%;
-  bottom: auto;
-  transform: translateY(-50%);
-}
-
-.posterImage {
-  filter: brightness(0.78) saturate(0.85);
-}
-
-@media (max-width: 600px) {
-  .bottomDock {
-    top: 42%;
-    bottom: auto;
-    transform: translateY(-50%);
   }
 }
