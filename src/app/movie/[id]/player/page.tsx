@@ -8,6 +8,7 @@ import {
 } from "@/utils/localStorage";
 import MoviePlayer from "@/components/sections/Movie/Player/Player";
 import type { Params } from "@/types";
+import type { MovieDetails } from "tmdb-ts/dist/types/movies";
 import { isEmpty } from "@/utils/helpers";
 import { Button, Spinner } from "@heroui/react";
 import { useQuery } from "@tanstack/react-query";
@@ -16,34 +17,47 @@ import { notFound } from "next/navigation";
 
 const MOVIE_REQUEST_TIMEOUT = 15_000;
 
-function fetchMovieWithTimeout(id: number) {
-  return new Promise<Awaited<ReturnType<typeof tmdb.movies.details>>>(
-    (resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        reject(
-          new Error(
-            "Movie information is taking too long to load. Please try again.",
-          ),
-        );
-      }, MOVIE_REQUEST_TIMEOUT);
+function fetchMovieWithTimeout(id: number): Promise<MovieDetails> {
+  return new Promise<MovieDetails>((resolve, reject) => {
+    let settled = false;
 
-      tmdb.movies
-        .details(id)
-        .then((movie) => {
-          window.clearTimeout(timer);
-          resolve(movie);
-        })
-        .catch((error: unknown) => {
-          window.clearTimeout(timer);
-          reject(error);
-        });
-    },
-  );
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+
+      settled = true;
+      reject(
+        new Error(
+          "Movie information is taking too long to load. Please try again.",
+        ),
+      );
+    }, MOVIE_REQUEST_TIMEOUT);
+
+    tmdb.movies.details(id).then(
+      (movie) => {
+        if (settled) return;
+
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(movie as MovieDetails);
+      },
+      (error: unknown) => {
+        if (settled) return;
+
+        settled = true;
+        window.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
-function getSafeStartPosition(id: number, expectedDuration: number) {
+function getSafeStartPosition(
+  id: number,
+  expectedDuration: number,
+): number {
   try {
     const history = getWatchHistory();
+
     const saved = history.find(
       (entry) => entry.key === `movie-${id}`,
     );
@@ -96,7 +110,7 @@ const MoviePlayerPage: React.FC<Params<{ id: string }>> = ({
     isFetching,
     error,
     refetch,
-  } = useQuery({
+  } = useQuery<MovieDetails>({
     queryKey: ["movie-player-detail", id],
     queryFn: () => fetchMovieWithTimeout(id),
     enabled: Number.isInteger(id) && id > 0,
