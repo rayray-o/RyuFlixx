@@ -1,40 +1,39 @@
+
 "use client";
 
-import { SpacingClasses } from "@/utils/constants";
 import { siteConfig } from "@/config/site";
-import useBreakpoints from "@/hooks/useBreakpoints";
-import { cn } from "@/utils/helpers";
 import { mutateMovieTitle } from "@/utils/movies";
 import { getMoviePlayers } from "@/utils/players";
-import { useDisclosure, useDocumentTitle, useIdle } from "@mantine/hooks";
-import dynamic from "next/dynamic";
+import { useDocumentTitle } from "@mantine/hooks";
 import { parseAsInteger, useQueryState } from "nuqs";
-import { useCallback, useRef } from "react";
+import { useRef } from "react";
 import type { MovieDetails } from "tmdb-ts/dist/types/movies";
 import { usePlayerEvents } from "@/hooks/usePlayerEvents";
 import WatchPlayer from "@/components/WatchPlayer";
-
-const MoviePlayerHeader = dynamic(() => import("./Header"));
-const MoviePlayerSourceSelection = dynamic(() => import("./SourceSelection"));
 
 interface MoviePlayerProps {
   movie: MovieDetails;
   startAt?: number;
 }
 
-const MoviePlayer: React.FC<MoviePlayerProps> = ({ movie, startAt = 0 }) => {
+const MoviePlayer: React.FC<MoviePlayerProps> = ({
+  movie,
+  startAt = 0,
+}) => {
   const players = getMoviePlayers(movie.id, startAt);
   const title = mutateMovieTitle(movie);
-  const idle = useIdle(3000);
-  const { mobile } = useBreakpoints();
-  const [opened, handlers] = useDisclosure(false);
+
   const [selectedSource, setSelectedSource] = useQueryState<number>(
     "src",
     parseAsInteger.withDefault(0),
   );
+
   const playerFrameRef = useRef<HTMLIFrameElement | null>(null);
 
-  const { getCurrentTime, flushProgress } = usePlayerEvents({
+  const {
+    getCurrentTime,
+    flushProgress,
+  } = usePlayerEvents({
     saveHistory: true,
     playerFrameRef,
     metadata: {
@@ -52,48 +51,43 @@ const MoviePlayer: React.FC<MoviePlayerProps> = ({ movie, startAt = 0 }) => {
     },
   });
 
-  const handleDrawerSourceChange = useCallback(async (index: number) => {
-    await flushProgress();
-    await setSelectedSource(index);
-  }, [flushProgress, setSelectedSource]);
-
   useDocumentTitle(`Play ${title} | ${siteConfig.name}`);
 
   const safeSelectedSource = players.length > 0
-    ? Math.min(Math.max(selectedSource, 0), players.length - 1)
+    ? Math.min(
+        Math.max(selectedSource, 0),
+        players.length - 1,
+      )
     : 0;
 
+  const posterUrl = movie.poster_path
+    ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
+    : undefined;
+
+  const backdropUrl = movie.backdrop_path
+    ? `https://image.tmdb.org/t/p/original${movie.backdrop_path}`
+    : posterUrl;
+
+  const year = movie.release_date
+    ? movie.release_date.slice(0, 4)
+    : "";
+
   return (
-    <>
-      <div className={cn("relative", SpacingClasses.reset)}>
-        <MoviePlayerHeader
-          id={movie.id}
-          movieName={title}
-          onOpenSource={handlers.open}
-          hidden={idle && !mobile}
-        />
-
-        <WatchPlayer
-          title={title}
-          servers={players}
-          selectedServer={safeSelectedSource}
-          onServerChange={setSelectedSource}
-          getCurrentTime={getCurrentTime}
-          flushProgress={flushProgress}
-          iframeRef={playerFrameRef}
-          serverMemoryKey={`movie:${movie.id}`}
-          resumeAt={startAt}
-        />
-      </div>
-
-      <MoviePlayerSourceSelection
-        opened={opened}
-        onClose={handlers.close}
-        players={players}
-        selectedSource={safeSelectedSource}
-        setSelectedSource={handleDrawerSourceChange}
-      />
-    </>
+    <WatchPlayer
+      title={title}
+      subtitle={year ? `MOVIE · ${year}` : "MOVIE"}
+      posterUrl={posterUrl}
+      backdropUrl={backdropUrl}
+      backHref={`/movie/${movie.id}`}
+      servers={players}
+      selectedServer={safeSelectedSource}
+      onServerChange={setSelectedSource}
+      getCurrentTime={getCurrentTime}
+      flushProgress={flushProgress}
+      iframeRef={playerFrameRef}
+      serverMemoryKey={`movie:${movie.id}`}
+      resumeAt={startAt}
+    />
   );
 };
 
