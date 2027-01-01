@@ -12,6 +12,7 @@ import {
 import type {
   PointerEvent as ReactPointerEvent,
   RefObject,
+  ReactNode,
   SyntheticEvent,
 } from "react";
 import type { PlayersProps } from "@/types";
@@ -34,6 +35,7 @@ interface WatchPlayerProps {
   posterUrl?: string;
   backdropUrl?: string;
   backHref?: string;
+  topOverlay?: ReactNode;
   serverMemoryKey: string;
   serverFallbackMemoryKey?: string;
   resumeAt?: number;
@@ -74,64 +76,48 @@ function getResumeProvider(source: string): ResumeProvider {
     if (
       host === "vidly.pro" ||
       host === "embed.filmu.in"
-    ) {
-      return "vidly";
-    }
+    ) return "vidly";
 
     if (
       host === "embed.vidrift.net" ||
       host === "embed.vidrift.in"
-    ) {
-      return "vidrift";
-    }
+    ) return "vidrift";
 
     if (host === "vidbolt.xyz") return "vidbolt";
 
-    if (
-      [
-        "vidsrc.sh",
-        "vidsrc2.ru",
-        "vidsrc.ir",
-        "vidsrcme.ir",
-        "vidsrcme.ru",
-        "vidsrcme.su",
-        "vidsrc-me.ru",
-        "vidsrc-me.ir",
-        "vidsrc.in",
-        "vidsrc.ru",
-        "vidsrc.su",
-      ].includes(host)
-    ) {
-      return "vidsrc";
-    }
+    if ([
+      "vidsrc.sh",
+      "vidsrc2.ru",
+      "vidsrc.ir",
+      "vidsrcme.ir",
+      "vidsrcme.ru",
+      "vidsrcme.su",
+      "vidsrc-me.ru",
+      "vidsrc-me.ir",
+      "vidsrc.in",
+      "vidsrc.ru",
+      "vidsrc.su",
+    ].includes(host)) return "vidsrc";
 
     if (
       host === "player.videasy.ws" ||
       host === "player.videasy.to"
-    ) {
-      return "videasy";
-    }
+    ) return "videasy";
 
     if (
       host === "vidcore.org" ||
       host === "vidcore.io"
-    ) {
-      return "vidcore";
-    }
+    ) return "vidcore";
 
     if (
       host === "vidstuck.cc" ||
       host === "vidstuck.xyz"
-    ) {
-      return "vidstuck";
-    }
+    ) return "vidstuck";
 
     if (
       host === "2embed.cc" ||
       host === "www.2embed.cc"
-    ) {
-      return "2embed";
-    }
+    ) return "2embed";
 
     return null;
   } catch {
@@ -266,6 +252,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
   posterUrl,
   backdropUrl,
   backHref,
+  topOverlay,
   serverMemoryKey,
   serverFallbackMemoryKey,
   resumeAt = 0,
@@ -294,6 +281,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
   const internalIframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const restoredMemoryRef = useRef(false);
+  const fallbackKeyRef = useRef(serverMemoryKey);
   const previousServerIndexRef = useRef(safeIndex);
   const switchLockRef = useRef(false);
 
@@ -351,9 +339,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
   }, []);
 
   useEffect(() => {
-    if (
-      fallbackKeyRef.current !== serverMemoryKey
-    ) {
+    if (fallbackKeyRef.current !== serverMemoryKey) {
       fallbackKeyRef.current = serverMemoryKey;
       restoredMemoryRef.current = false;
       previousServerIndexRef.current = safeIndex;
@@ -366,14 +352,11 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
       restoredMemoryRef.current ||
       !servers.length ||
       !serverMemoryKey
-    ) {
-      return;
-    }
+    ) return;
 
     restoredMemoryRef.current = true;
 
     const search = new URLSearchParams(window.location.search);
-
     if (search.has("src")) return;
 
     let preference = getLastServer(serverMemoryKey);
@@ -390,9 +373,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
     if (
       rememberedIndex === null ||
       rememberedIndex === safeIndex
-    ) {
-      return;
-    }
+    ) return;
 
     onServerChange(rememberedIndex);
   }, [
@@ -513,9 +494,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
         !currentServer ||
         activeResumePosition <= 0 ||
         getResumeProvider(currentServer.source) !== "vidrift"
-      ) {
-        return;
-      }
+      ) return;
 
       let targetOrigin: string;
 
@@ -529,9 +508,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
         if (
           !frame.isConnected ||
           internalIframeRef.current !== frame
-        ) {
-          return;
-        }
+        ) return;
 
         frame.contentWindow?.postMessage(
           {
@@ -562,10 +539,6 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
 
       sendVidRiftResume(event.currentTarget);
 
-      /*
-       * Keep the branded loader briefly after the iframe
-       * load event so its exit feels intentional.
-       */
       loadTimerRef.current = window.setTimeout(() => {
         setLoading(false);
         loadTimerRef.current = null;
@@ -621,10 +594,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
       }
 
       if (serverFallbackMemoryKey) {
-        saveLastServer(
-          serverFallbackMemoryKey,
-          nextServer,
-        );
+        saveLastServer(serverFallbackMemoryKey, nextServer);
       }
 
       clearResumeTimers();
@@ -634,16 +604,13 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
       } catch (error) {
         switchLockRef.current = false;
         setSwitching(false);
+
         console.error(
           "RyuFlixx: server switch failed",
           error,
         );
       }
 
-      /*
-       * If query-state navigation fails to update, unlock
-       * the selector rather than leaving it permanently busy.
-       */
       switchTimerRef.current = window.setTimeout(() => {
         switchLockRef.current = false;
         setSwitching(false);
@@ -675,11 +642,6 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
         await shell.requestFullscreen();
       }
     } catch (error) {
-      /*
-       * Some mobile browsers do not allow an arbitrary
-       * container to enter fullscreen. The player still
-       * occupies the entire available viewport in that case.
-       */
       console.warn(
         "[RyuFlixx] Fullscreen request unavailable:",
         error,
@@ -710,9 +672,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
   useEffect(() => {
     if (!serverMenuOpen) return;
 
-    const handlePointerDown = (
-      event: PointerEvent,
-    ) => {
+    const handlePointerDown = (event: PointerEvent) => {
       const target = event.target;
 
       if (
@@ -730,26 +690,12 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
       }
     };
 
-    document.addEventListener(
-      "pointerdown",
-      handlePointerDown,
-    );
-
-    document.addEventListener(
-      "keydown",
-      handleKeyDown,
-    );
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
 
     return () => {
-      document.removeEventListener(
-        "pointerdown",
-        handlePointerDown,
-      );
-
-      document.removeEventListener(
-        "keydown",
-        handleKeyDown,
-      );
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [serverMenuOpen]);
 
@@ -817,9 +763,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
         aria-hidden={!loading}
         style={
           loadingImage
-            ? {
-                backgroundImage: `url("${loadingImage}")`,
-              }
+            ? { backgroundImage: `url("${loadingImage}")` }
             : undefined
         }
       >
@@ -904,14 +848,18 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
             aria-label={
               isFullscreen ? "Exit fullscreen" : "Enter fullscreen"
             }
-            title={
-              isFullscreen ? "Exit fullscreen" : "Fullscreen"
-            }
+            title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
           >
             <FullscreenIcon active={isFullscreen} />
           </button>
         </div>
       </div>
+
+      {topOverlay && (
+        <div className={styles.topOverlay}>
+          {topOverlay}
+        </div>
+      )}
 
       <div
         className={styles.bottomDock}
@@ -930,7 +878,9 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
                 PLAYBACK OPTIONS
               </span>
               <h3>Choose a source</h3>
-              <p>Switch sources if your current stream isn't working.</p>
+              <p>
+                Switch sources if your current stream isn't working.
+              </p>
             </div>
 
             <span className={styles.panelCount}>
@@ -938,7 +888,7 @@ const WatchPlayer: React.FC<WatchPlayerProps> = ({
             </span>
           </div>
 
-          <div className={styles.sourceList}>
+          <div className={styles.sourceList} role="listbox" aria-label="Available playback sources">
             {servers.map((server, index) => {
               const active = index === safeIndex;
 
